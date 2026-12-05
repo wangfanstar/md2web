@@ -1209,6 +1209,10 @@ svg.fig .amk { stroke: var(--ink); stroke-width: 1; }
       <button class="btn" type="button" id="llr-smaller" aria-label="缩小">−</button><output id="llr-scale">100%</output>
       <button class="btn" type="button" id="llr-larger" aria-label="放大">＋</button>
       <button class="btn" type="button" id="llr-fit">适应全图</button>
+      <button class="btn" type="button" id="llr-cam-iso">3D 透视</button>
+      <button class="btn" type="button" id="llr-cam-top">俯视</button>
+      <button class="btn" type="button" id="llr-cam-a">聚焦 A</button>
+      <button class="btn" type="button" id="llr-cam-b">聚焦 B</button>
       <label for="llr-view-mode">视图</label>
       <select id="llr-view-mode">
         <option value="all">查看全部</option>
@@ -1241,6 +1245,17 @@ svg.fig .amk { stroke: var(--ink); stroke-width: 1; }
         <div><b>A · TX LLR</b><b>A → B · 正向通路</b><b>B · RX LLR</b></div>
         <div><b>A · RX LLR</b><b>B → A · 反向通路</b><b>B · TX LLR</b></div>
       </div>
+    </div>
+    <div class="llr-legend" aria-label="LLR 3D 图例与操作提示">
+      <span><i style="--sw:#169c78"></i>LLR 帧（青色改写前导码）</span>
+      <span><i style="--sw:#8b5cf6"></i>重放帧（REPLAY）</span>
+      <span><i style="--sw:#0ea5e9"></i>INIT / ECHO CtlOS</span>
+      <span><i style="--sw:#22c55e"></i>ACK CtlOS</span>
+      <span><i style="--sw:#f97316"></i>NACK / 丢弃窗口</span>
+      <span><i style="--sw:#d9383a"></i>丢包 / 坏 FCS / FLUSH</span>
+      <span><i style="--sw:#c026d3"></i>Poisoned FCS</span>
+      <span><i style="--sw:#64748b"></i>普通帧旁路</span>
+      <small>左键平移 · 右键旋转 · 滚轮缩放 · 双击端口聚焦 · 点击模块查格式</small>
     </div>
     <div class="g800-controls llr-playback" role="group" aria-label="LLR 播放控制">
       <button type="button" class="btn" id="llr-prev">上一步</button>
@@ -6565,7 +6580,8 @@ globalThis.PCS.openPtpPoint = function (xMII, tx) {
 <script src="visual-pcs-assets/pcs-ue-demo.js"></script>
 <script src="visual-pcs-assets/pcs-signal-scene.js"></script>
 <script src="visual-pcs-assets/pcs-llr-verification.js?v=2"></script>
-<script src="visual-pcs-assets/pcs-llr-lab.js?v=6"></script>
+<script src="visual-pcs-assets/pcs-llr-scene.js?v=3"></script>
+<script src="visual-pcs-assets/pcs-llr-lab.js?v=8"></script>
 <dialog class="opview" id="pcs-frame-boundary" aria-labelledby="pcs-frame-boundary-title">
   <div class="opv-inner">
     <header class="opv-head">

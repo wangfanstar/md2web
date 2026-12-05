@@ -29,9 +29,8 @@
       ['累计 ACK 与释放', 'ACK · seq 11', true, 'A 完成重放即返回 ADVANCE。B 返回累计 ACK(11)，A 收到后释放已确认帧 10 和 11 的副本。', 1, 11, 0, 'ADVANCE', '期望 12', '空']
     ]
   };
-  let index = 0, running = false, lastFrameTime = null, elapsed = 0, frame = 0;
-  let renderer, scene, camera, signal;
-  const modules = [];
+  let index = 0, running = false, stepAnimating = false, lastFrameTime = null, elapsed = 0, frame = 0;
+  let scene3d = null;
   // Each row is a complete transmit → receive path, mirrored for B → A.
   const stages = [
     ['MAC / TX LLR', 0, '发送端选择 LLR-eligible 帧、分配序号并保存重放副本，或生成 LLR CtlOS。'],
@@ -67,10 +66,6 @@
     '解扰后的 257b 块', '恢复后的 66b 块', '接收 xMII 字节',
     '接收 xMII 字节', 'LLR 接收处理'
   ];
-  const spacing = 5.6;
-  const extent = (stages.length - 1) * spacing / 2;
-  const endpointColors = { a: 0x357fc8, b: 0xb46529, link: 0x62748c };
-  const ray = new T.Raycaster(), pointer = new T.Vector2();
   const formatDialog = get('format-dialog');
   const duration = 1900, motion = matchMedia('(prefers-reduced-motion: reduce)');
   const hex = n => n.toString(16).toUpperCase().padStart(2, '0');
@@ -701,225 +696,126 @@
   const negotiating = () => ['negotiation', 'unsupported'].includes(get('scenario').value);
   const current = () => active()[index];
 
-  function setup() {
-    if (renderer) return;
-    try { renderer = new T.WebGLRenderer({ antialias: true, alpha: true }); }
-    catch { return; }
-    const host = get('scene');
-    host.prepend(renderer.domElement);
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    scene = new T.Scene();
-    camera = new T.OrthographicCamera(-24, 24, 10, -10, 0.1, 150);
-    camera.position.set(2, 15, 50);
-    camera.lookAt(0, 0, 0);
-    const key = new T.DirectionalLight(0xffffff, .95);
-    key.position.set(-8, 14, 10);
-    scene.add(key);
-    scene.add(new T.HemisphereLight(0xffffff, 0x788aaf, 1.5));
-    function block(width, height, depth, x, y, color) {
-      const mesh = new T.Mesh(new T.BoxGeometry(width, height, depth), new T.MeshLambertMaterial({ color }));
-      mesh.position.set(x, y, 0);
-      scene.add(mesh);
-      return mesh;
+  function parseBufferList(text) {
+    if (!text || text === '空' || text.includes('尚未') || text.includes('等待') || text.includes('启用') || text.includes('确认') || text.includes('关闭') || text.includes('INIT')) return [];
+    return String(text).split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean);
+  }
+
+  function computePortSnapshots() {
+    const scenario = get('scenario').value;
+    const isNegotiation = negotiating();
+    const txStates = { '等待回显': 'INIT', '收到 NACK': 'ADVANCE' };
+    const history = active().slice(0, index + 1);
+    const simulation = current()[10];
+    const tx = current()[7];
+    const sender = simulation?.sender || 'A';
+    const receiver = simulation?.receiver || 'B';
+    const startsWithInit = scenario === 'init' || history[0][7] === 'INIT';
+    let rxState = startsWithInit ? 'OFF' : 'SEND_ACKS';
+    if (tx === 'LLR_OFF') rxState = '—';
+    for (const step of history) {
+      const type = step[4];
+      if (type === 4 || type === 1) rxState = 'SEND_ACKS';
+      else if (type === 2) rxState = 'NACK_SENT';
+      else if ((step[8] === '期望 10' && step[5] === 11) || step[10]?.badFcs) rxState = 'SEND_NACK';
+      else if (step[7] === 'REPLAY' && (!step[10] || step[10].wire)) rxState = 'SEND_ACKS';
     }
-    for (const [side, sign] of [['a', -1], ['b', 1]]) {
-      const board = block(extent - 2, 31, .35, sign * (extent / 2 + 3.9), 0, endpointColors[side]);
-      board.position.z = -2;
-      board.material.transparent = true;
-      board.material.opacity = .19;
-      board.material.depthWrite = false;
-    }
-    for (const y of [-10, 10]) {
-      block(2 * extent, .16, .3, 0, y, 0x8694ad);
-      const reverse = y < 0;
-      stages.forEach(([name, format, description], i) => {
-        const x = (i * spacing - extent) * (reverse ? -1 : 1);
-        const side = i === 10 ? 'link' : x < 0 ? 'a' : 'b';
-        const color = endpointColors[side];
-        const mesh = block(4.1, 1.45, 2.2, x, y, color);
-        mesh.userData = { name, format, description, reverse, color, stage: i, x };
-        const label = document.createElement('button');
-        label.type = 'button';
-        label.className = 'btn llr-hop-label llr-endpoint-' + side;
-        label.textContent = name;
-        const summary = document.createElement('small');
-        summary.className = 'llr-stage-format';
-        label.append(summary);
-        label.onclick = () => openFormat(mesh.userData);
-        host.append(label);
-        modules.push({ mesh, label, summary });
+    const simStates = {};
+    const portBuffers = { A: { prev: [], current: [] }, B: { prev: [], current: [] } };
+    const portExpected = { A: undefined, B: undefined };
+    if (simulation) {
+      history.forEach((row, i) => {
+        const event = row[10];
+        (simStates[event.sender] ??= {}).tx = event.txState;
+        (simStates[event.receiver] ??= {}).rx = event.rxState;
+        const parsed = parseBufferList(row[9]);
+        if (i < history.length - 1) portBuffers[event.sender].prev = parsed;
+        portBuffers[event.sender].current = parsed;
+        if (event.expected !== undefined) portExpected[event.receiver] = event.expected;
       });
+    } else {
+      const prevRow = index > 0 ? active()[index - 1] : null;
+      portBuffers[sender].prev = prevRow ? parseBufferList(prevRow[9]) : [];
+      portBuffers[sender].current = parseBufferList(current()[9]);
     }
-    signal = block(2.8, 1, 1.5, 0, 0, 0x22a579);
-    const canvas = renderer.domElement;
-    function hit(event) {
-      const r = canvas.getBoundingClientRect();
-      pointer.set(2 * (event.clientX - r.left) / r.width - 1, 1 - 2 * (event.clientY - r.top) / r.height);
-      ray.setFromCamera(pointer, camera);
-      return ray.intersectObjects([...(signal.visible ? [signal] : []), ...modules.filter(entry => entry.mesh.visible).map(entry => entry.mesh)], false)[0]?.object;
+    const portStates = {};
+    for (const endpoint of ['A', 'B']) {
+      portStates[endpoint] = simulation ? {
+        tx: simStates[endpoint]?.tx ?? '—',
+        rx: simStates[endpoint]?.rx ?? '—'
+      } : {
+        tx: isNegotiation ? 'LLR_OFF' : endpoint === sender ? txStates[tx] || tx : '—',
+        rx: isNegotiation ? 'OFF' : endpoint === receiver ? rxState : '—'
+      };
     }
-    let panX = 0, panY = 0, zoom = 1, drag = null;
-    function view() {
-      const aspect = host.clientWidth / host.clientHeight;
-      if (!aspect) return;
-      const halfWidth = Math.max(extent + 6, 24 * aspect) / zoom;
-      const halfHeight = halfWidth / aspect;
-      panX = Math.max(-extent, Math.min(extent, panX));
-      panY = Math.max(-24, Math.min(24, panY));
-      camera.left = panX - halfWidth;
-      camera.right = panX + halfWidth;
-      camera.top = panY + halfHeight;
-      camera.bottom = panY - halfHeight;
-      camera.updateProjectionMatrix();
-      camera.updateMatrixWorld();
-      get('scale').textContent = Math.round(zoom * 100) + '%';
-      draw();
-    }
-    function scale(factor, x = 0, y = 0) {
-      const next = Math.max(.6, Math.min(4, zoom * factor));
-      panX += x * (camera.right - camera.left) * (1 - zoom / next);
-      panY += y * (camera.top - camera.bottom) * (1 - zoom / next);
-      zoom = next;
-      view();
-    }
-    get('larger').onclick = () => scale(1.25);
-    get('smaller').onclick = () => scale(.8);
-    get('fit').onclick = () => { panX = panY = 0; zoom = 1; view(); };
-    get('view-mode').onchange = get('fit').onclick;
-    host.addEventListener('wheel', event => {
-      event.preventDefault();
-      const rect = canvas.getBoundingClientRect();
-      scale(Math.exp(-Math.sign(event.deltaY) * .12),
-        (event.clientX - rect.left) / rect.width - .5, .5 - (event.clientY - rect.top) / rect.height);
-    }, { passive: false });
-    host.onpointerdown = event => {
-      if (event.button || !event.isPrimary) return;
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, panX, panY, moved: false };
-    };
-    host.onpointermove = event => {
-      if (!drag || event.pointerId !== drag.id || !(event.buttons & 1)) {
-        canvas.style.cursor = hit(event) ? 'pointer' : 'grab';
-        return;
-      }
-      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-      if (!drag.moved) {
-        if (Math.hypot(dx, dy) < 4) return;
-        drag.moved = true;
-        host.setPointerCapture(event.pointerId);
-        host.classList.add('is-panning');
-      }
-      panX = drag.panX - dx * (camera.right - camera.left) / host.clientWidth;
-      panY = drag.panY + dy * (camera.top - camera.bottom) / host.clientHeight;
-      view();
-    };
-    function finishDrag(event) {
-      if (!drag || event.pointerId !== drag.id) return;
-      const mesh = event.type === 'pointerup' && !drag.moved && event.target === canvas && hit(event);
-      drag = null;
-      host.classList.remove('is-panning');
-      if (mesh) openFormat(mesh === signal ? null : mesh.userData);
-    }
-    host.onpointerup = finishDrag;
-    host.onpointercancel = finishDrag;
-    host.addEventListener('lostpointercapture', event => {
-      if (event.target === host) finishDrag(event);
+    return { portStates, portBuffers, portExpected };
+  }
+
+  function setup() {
+    if (scene3d || !window.LLRScene?.create) return;
+    scene3d = window.LLRScene.create({
+      T,
+      host: get('scene'),
+      panel,
+      stages,
+      visibleStages,
+      wireFormats,
+      get,
+      onOpenFormat: openFormat
     });
-    new ResizeObserver(() => {
-      if (!host.clientWidth) return;
-      renderer.setSize(host.clientWidth, host.clientHeight, false);
-      view();
-    }).observe(host);
+    if (!scene3d) return;
+    get('larger').onclick = () => scene3d.zoomBy(1.22);
+    get('smaller').onclick = () => scene3d.zoomBy(0.82);
+    get('fit').onclick = () => scene3d.setCameraPreset('iso');
+    const camButtons = [['cam-iso', 'iso'], ['cam-top', 'top'], ['cam-a', 'portA'], ['cam-b', 'portB']];
+    camButtons.forEach(([id, preset]) => {
+      const btn = get(id);
+      if (btn) btn.onclick = () => scene3d.setCameraPreset(preset);
+    });
+    get('view-mode').onchange = () => {
+      scene3d.setViewMode(get('view-mode').value);
+      draw();
+    };
   }
 
   function draw() {
-    if (!renderer || panel.hidden) return;
-    const reverse = current()[2];
-    const progress = motion.matches || (!running && elapsed === 0) ? 1 : Math.min(1, elapsed / (duration * .8));
-    const simulation = current()[10];
-    signal.visible = !simulation || Boolean(simulation.wire || simulation.upperFrame);
-    signal.position.set((reverse ? 1 : -1) * extent * (1 - 2 * progress), reverse ? -10 : 10, 1.8);
-    if (simulation?.upperFrame && !simulation.wire) {
-      signal.position.x = reverse ? extent : -extent;
-      signal.position.y += (1 - progress) * 12;
-      signal.material.color.setHex(simulation.upperFrame === 'DISCARD' ? 0xd65a51 : 0xe2a41f);
-    } else if (isLostStep()) {
-      const lossX = lossPosition(reverse);
-      signal.position.x = reverse ? Math.max(lossX, signal.position.x) : Math.min(lossX, signal.position.x);
-      signal.material.color.setHex(0xd65a51);
-    } else {
-      const result = current()[10];
-      const discarded = result?.rxResult?.includes('丢弃');
-      signal.material.color.setHex(discarded ? 0xd65a51 : result?.replay ? 0x8c67d4 : reverse ? 0xe2a41f : 0x22a579);
-    }
-    const viewMode = get('view-mode').value;
-    const selection = visibleStages[viewMode];
-    const summaries = stageSummaries();
-    modules.forEach(({ mesh, label, summary }) => {
-      const { stage, x } = mesh.userData;
-      const slot = selection ? selection.indexOf(stage) : stage;
-      mesh.visible = slot !== -1;
-      label.hidden = !mesh.visible;
-      if (!mesh.visible) return;
-      mesh.position.x = selection
-        ? extent * (2 * slot / (selection.length - 1) - 1) * (mesh.userData.reverse ? -1 : 1)
-        : x;
-      const enabled = mesh.userData.reverse === reverse;
-      mesh.material.color.setHex(mesh.userData.color);
-      mesh.material.color.multiplyScalar(enabled ? 1 : .55);
-      label.classList.toggle('is-inactive', !enabled);
-      const p = mesh.position.clone().project(camera);
-      label.style.left = (p.x * 50 + 50) + '%';
-      label.classList.toggle('llr-hop-below', slot % 2 === 1);
-      const summaryIndex = visibleStages.main.indexOf(stage);
-      summary.textContent = selection && enabled && signal.visible ? summaries[summaryIndex] : '';
-      label.style.top = (50 - p.y * 50) + '%';
+    if (!scene3d || panel.hidden) return;
+    const row = current();
+    const progress = motion.matches || (!running && !stepAnimating && elapsed === 0)
+      ? 1
+      : Math.min(1, elapsed / (duration * 0.8));
+    const { portStates, portBuffers, portExpected } = computePortSnapshots();
+    const sender = row[10]?.sender || 'A';
+    scene3d.update({
+      scenario: get('scenario').value,
+      index,
+      total: active().length,
+      title: row[0],
+      signalName: row[1],
+      reverse: row[2],
+      note: row[3],
+      type: row[4],
+      seq: row[5],
+      data: row[6],
+      txLabel: row[7],
+      rxLabel: row[8],
+      bufferText: row[9],
+      simulation: row[10],
+      portStates,
+      portBuffers,
+      portExpected,
+      bufferItems: portBuffers[sender].current,
+      prevBufferItems: portBuffers[sender].prev,
+      isLost: isLostStep(),
+      negotiating: negotiating(),
+      viewMode: get('view-mode').value,
+      summaries: stageSummaries(),
+      sequenceText: negotiating() ? '' : sequenceLabel(row),
+      policyText,
+      progress,
+      running: running || stepAnimating,
+      reducedMotion: motion.matches
     });
-    get('scene').querySelectorAll('.llr-labels b').forEach((label, i) => {
-      const point = new T.Vector3([-extent, 0, extent][i % 3], i < 3 ? 19 : -19, 0).project(camera);
-      label.style.left = (50 + 50 * point.x) + '%';
-      label.style.top = (50 - 50 * point.y) + '%';
-    });
-    updatePacketCallout(viewMode, selection, summaries);
-    renderer.render(scene, camera);
-
-  }
-
-  function updatePacketCallout(viewMode, selection, summaries) {
-    const callout = get('packet-callout');
-    const point = signal.position.clone().project(camera);
-    callout.hidden = !signal.visible || Math.abs(point.x) > 1 || Math.abs(point.y) > 1;
-    if (callout.hidden) return;
-    const [, name, reverse] = current();
-    const travel = (1 + signal.position.x / extent * (reverse ? -1 : 1)) / 2;
-    const slot = Math.min((selection || stages).length - 1,
-      Math.floor(travel * ((selection || stages).length - 1) + 1e-6));
-    const stage = selection ? selection[slot] : slot;
-    const preview = summaries[visibleStages.main.indexOf(stage)];
-    let format = stages[stage][0] + ' · ' + wireFormats[stage];
-    if (viewMode === 'endpoint') {
-      format = travel >= 1 ? '接收处理 · ' + summaries.at(-1) : '发送 LLR 数据 · ' + summaries[0];
-    } else if (preview) {
-      format = stages[stage][0] + ' · ' + preview;
-    }
-    if (isLostStep() && Math.abs(signal.position.x - lossPosition(reverse)) < .01) {
-      format = current()[4] ? 'CtlOS 在链路中丢失' : '帧在链路中丢失';
-    }
-    if (current()[10]?.rxResult && travel >= 1) format = '接收处理 · ' + current()[10].rxResult;
-    const upperFrame = current()[10]?.upperFrame;
-    if (upperFrame) {
-      format = policyText[upperFrame];
-      if (upperFrame === 'BEST_EFFORT' && !current()[10].wire) format += ' · PCS 未锁定';
-    }
-    const title = get('packet-name');
-    const detail = get('packet-format');
-    if (title.textContent !== name) title.textContent = name;
-    if (detail.textContent !== format) detail.textContent = format;
-    const sequence = get('packet-seq');
-    const sequenceText = negotiating() || upperFrame ? '' : sequenceLabel(current());
-    if (sequence.textContent !== sequenceText) sequence.textContent = sequenceText;
-    callout.style.setProperty('--llr-packet-x', (50 + 50 * point.x) + '%');
-    callout.style.top = (50 - 50 * point.y) + '%';
-    callout.classList.toggle('llr-packet-below', point.y > .62);
   }
 
   const bits = (value, width = 8) => Array.from({ length: width }, (_, i) => (value >> i) & 1).join('');
@@ -954,10 +850,6 @@
       text += '<p>D1[3:0]=0x7 ｜ D4–D6=55 55 55 ｜ D7=0xD5（SFD）。显示范围为起始块。</p>';
     }
     return text;
-  }
-
-  function lossPosition(reverse) {
-    return get('view-mode').value === 'all' ? (10 * spacing - extent) * (reverse ? -1 : 1) : 0;
   }
 
   function isLostStep() {
@@ -1121,45 +1013,17 @@
   get('counter-scope').onchange = () => renderCounters(current()[10]);
   get('counter-search').oninput = () => renderCounters(current()[10]);
 
-  function updateStateOverlays(tx, simulation) {
-    const sender = simulation?.sender || 'A';
-    const receiver = simulation?.receiver || 'B';
-    const scenario = get('scenario').value;
-    const isNegotiation = negotiating();
-    const txStates = { '等待回显': 'INIT', '收到 NACK': 'ADVANCE' };
-    const history = active().slice(0, index + 1);
-    const startsWithInit = scenario === 'init' || history[0][7] === 'INIT';
-    let rxState = startsWithInit ? 'OFF' : 'SEND_ACKS';
-    if (tx === 'LLR_OFF') rxState = '—';
-    for (const step of history) {
-      const type = step[4];
-      if (type === 4 || type === 1) rxState = 'SEND_ACKS';
-      else if (type === 2) rxState = 'NACK_SENT';
-      else if ((step[8] === '期望 10' && step[5] === 11) || step[10]?.badFcs) rxState = 'SEND_NACK';
-      else if (step[7] === 'REPLAY' && (!step[10] || step[10].wire)) rxState = 'SEND_ACKS';
-    }
-    const portStates = {};
-    if (simulation) {
-      for (const row of history) {
-        const event = row[10];
-        (portStates[event.sender] ??= {}).tx = event.txState;
-        (portStates[event.receiver] ??= {}).rx = event.rxState;
-      }
-    }
+  function updateStateOverlays() {
+    const { portStates } = computePortSnapshots();
     for (const endpoint of ['A', 'B']) {
       const prefix = 'state-' + endpoint.toLowerCase();
-      const states = simulation ? {
-        tx: portStates[endpoint]?.tx ?? '—',
-        rx: portStates[endpoint]?.rx ?? '—'
-      } : {
-        tx: isNegotiation ? 'LLR_OFF' : endpoint === sender ? txStates[tx] || tx : '—',
-        rx: isNegotiation ? 'OFF' : endpoint === receiver ? rxState : '—'
-      };
-      for (const [path, state] of Object.entries(states)) {
+      for (const [path, state] of Object.entries(portStates[endpoint])) {
         const cell = get(prefix + '-' + path);
         cell.textContent = state;
         cell.removeAttribute('title');
-        cell.closest('span').classList.toggle('is-current', state !== '—');
+        const holder = cell.closest('span');
+        holder.classList.toggle('is-current', state !== '—');
+        holder.dataset.state = state;
       }
     }
   }
@@ -1211,20 +1075,46 @@
 
   function pause() {
     running = false;
+    stepAnimating = false;
     cancelAnimationFrame(frame);
     lastFrameTime = null;
     update();
   }
-  function select(i) { index = i; elapsed = 0; lastFrameTime = null; update(); }
+  function select(i, animateOnce = false) {
+    index = i;
+    elapsed = 0;
+    lastFrameTime = null;
+    if (animateOnce && !running && !motion.matches && !panel.hidden) {
+      cancelAnimationFrame(frame);
+      stepAnimating = true;
+      update();
+      frame = requestAnimationFrame(tick);
+      return;
+    }
+    stepAnimating = false;
+    update();
+  }
   function tick(now) {
-    if (!running || panel.hidden) return;
+    if ((!running && !stepAnimating) || panel.hidden) return;
     if (lastFrameTime !== null) {
-      elapsed += (now - lastFrameTime) * Number(get('speed').value);
+      const factor = running ? Number(get('speed').value) : Math.max(0.85, Number(get('speed').value));
+      elapsed += (now - lastFrameTime) * factor;
     }
     lastFrameTime = now;
+    if (stepAnimating && !running) {
+      if (elapsed >= duration * 0.8) {
+        elapsed = duration * 0.8;
+        stepAnimating = false;
+        draw();
+        return;
+      }
+      draw();
+      frame = requestAnimationFrame(tick);
+      return;
+    }
     if (elapsed >= duration) {
       if (index + 1 === active().length) { pause(); return; }
-      select(index + 1);
+      select(index + 1, false);
     }
     draw();
     frame = requestAnimationFrame(tick);
@@ -1232,30 +1122,34 @@
   function reset(step = 0) {
     cancelAnimationFrame(frame);
     running = false;
+    stepAnimating = false;
     get('steps').replaceChildren(...active().map(([title], i) => {
       const li = document.createElement('li'), button = document.createElement('button');
       button.type = 'button';
       button.className = 'btn';
       button.textContent = (i + 1) + ' · ' + title;
-      button.onclick = () => { pause(); select(i); };
+      button.onclick = () => { pause(); select(i, true); };
       li.append(button);
       return li;
     }));
-    select(step);
+    select(step, true);
   }
   get('scenario').onchange = () => {
     clearTimeout(refreshTimer);
     if (get('scenario').value === 'registers') {
       updatePorts();
       applyRegisters(true);
+    } else if (get('scenario').value !== 'verification') {
+      get('register-status').textContent = '';
     }
     reset();
   };
   get('reset').onclick = () => reset();
-  get('prev').onclick = () => { pause(); select(Math.max(0, index - 1)); };
-  get('next').onclick = () => { pause(); select(Math.min(index + 1, active().length - 1)); };
+  get('prev').onclick = () => { pause(); select(Math.max(0, index - 1), true); };
+  get('next').onclick = () => { pause(); select(Math.min(active().length - 1, index + 1), true); };
   function startPlayback() {
-    if (elapsed >= duration) select(0);
+    if (elapsed >= duration) select(0, false);
+    stepAnimating = false;
     running = true;
     update();
     frame = requestAnimationFrame(tick);
@@ -1265,8 +1159,14 @@
     else startPlayback();
   };
   new MutationObserver(() => {
-    if (panel.hidden) pause();
-    else { setup(); draw(); }
+    if (panel.hidden) {
+      pause();
+      if (scene3d) scene3d.setActive(false);
+    } else {
+      setup();
+      if (scene3d) scene3d.setActive(true);
+      draw();
+    }
   }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
   if (!panel.hidden) setup();
   reset();
