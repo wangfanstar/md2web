@@ -1135,24 +1135,36 @@ svg.fig .amk { stroke: var(--ink); stroke-width: 1; }
     .cb-stage-head .is-tx{color:#126ba7}
     .cb-stage-head .is-rx{color:#2f8a4c}
     .cb-stage-head small{font-family:var(--f-mono);font-weight:400;font-size:.72rem;color:var(--muted)}
-    .cb-world{position:relative;height:clamp(260px,32vw,400px);overflow:hidden;border-radius:6px}
-    .cb-world canvas{display:block;width:100%;height:100%}
-    .cb3d-labels{position:absolute;inset:0;pointer-events:none;z-index:2}
-    .cb3d-lbl{position:absolute;left:0;top:0;white-space:nowrap;font-family:var(--f-mono);font-size:10px;color:var(--ink);background:color-mix(in srgb,var(--panel) 80%,transparent);border:1px solid color-mix(in srgb,var(--rule) 70%,transparent);border-radius:4px;padding:1px 5px;backdrop-filter:blur(4px)}
-    .cb3d-lbl.is-title{font-family:var(--f-display);font-weight:700;font-size:11px;background:transparent;border:0;padding:0}
-    .cb3d-lbl.is-packet{background:color-mix(in srgb,var(--am) 88%,transparent);color:var(--ink);border-color:var(--am);font-weight:700}
-    .cb3d-lbl.is-packet[data-kind="data"]{background:color-mix(in srgb,#2f9fd8 84%,transparent);border-color:#2f9fd8}
-    .cb3d-lbl.is-packet[data-kind="cc"]{background:color-mix(in srgb,#8d72c9 84%,transparent);border-color:#8d72c9;color:#fff}
-    .cb3d-lbl.is-packet[data-kind="lldp"]{background:color-mix(in srgb,#2f8a4c 84%,transparent);border-color:#2f8a4c;color:#fff}
-    .cb3d-lbl.is-packet[data-kind="loss"]{background:color-mix(in srgb,var(--bad) 86%,transparent);border-color:var(--bad);color:#fff}
-    .cb-stage-foot{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-top:.35rem;font-family:var(--f-mono);font-size:.72rem;color:var(--muted)}
+    .cb-world{position:relative;height:clamp(330px,42vh,470px);overflow:hidden;border-radius:6px;border:1px solid var(--rule)}
+    .cb-world canvas{display:block;width:100%;height:100%;cursor:grab}
+    .cb3d-labels{position:absolute;inset:0;pointer-events:none;z-index:2;overflow:hidden}
+    .cb3d-lbl{position:absolute;left:clamp(6.4rem,var(--cb-x,50%),calc(100% - 7.8rem));top:0;transform:translate(-50%,-50%);white-space:nowrap;font-family:var(--f-mono);font-size:10.5px;font-weight:600;color:var(--ink);background:color-mix(in srgb,var(--panel) 88%,transparent);border:1px solid color-mix(in srgb,var(--rule) 85%,transparent);border-radius:4px;padding:2px 7px;backdrop-filter:blur(4px);box-shadow:0 2px 6px #0002}
+    .cb3d-lbl[hidden]{display:none}
+    .cb3d-lbl.is-a{border-inline-start:3px solid #2f80c8}
+    .cb3d-lbl.is-b{border-inline-start:3px solid #278a5b}
+    .cb3d-lbl.is-axis{font-size:10px;font-weight:500;color:var(--muted);background:color-mix(in srgb,var(--panel) 80%,transparent)}
+    .cb3d-lbl.is-handshake{border-color:#4f46e5;background:color-mix(in srgb,#4f46e5 15%,var(--panel));font-weight:700}
+    .cb3d-lbl.is-warn,.cb3d-lbl.is-alert{border-color:#f97316;background:color-mix(in srgb,#f97316 18%,var(--panel));color:var(--ink);font-weight:700}
+    .cb3d-lbl.is-packet{transform:translate(-50%,calc(-100% - 22px));border-inline-start:3px solid #2596d1;background:color-mix(in srgb,var(--panel) 94%,transparent);color:var(--ink);font-weight:700;z-index:4}
+    .cb3d-lbl.is-packet.is-below{transform:translate(-50%,22px)}
+    .cb3d-lbl.is-packet[data-kind="data"]{border-inline-start-color:#2596d1}
+    .cb3d-lbl.is-packet[data-kind="cf"]{border-inline-start-color:#22c55e}
+    .cb3d-lbl.is-packet[data-kind="cc"]{border-inline-start-color:#8b5cf6}
+    .cb3d-lbl.is-packet[data-kind="lldp"]{border-inline-start-color:#4f46e5}
+    .cb3d-lbl.is-packet[data-kind="be"]{border-inline-start-color:#64748b}
+    .cb3d-lbl.is-packet[data-kind="blocked"]{border-inline-start-color:#e2a41f}
+    .cb3d-lbl.is-packet[data-kind="loss"]{border-inline-start-color:var(--bad)}
+    .cb-legend{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .8rem;margin-top:.4rem;padding:.32rem .55rem;background:var(--panel);border:1px solid var(--rule);border-radius:5px;font-size:.73rem;color:var(--ink-2)}
+    .cb-legend span{display:inline-flex;align-items:center;gap:.3rem;white-space:nowrap}
+    .cb-legend i{display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--sw)}
+    .cb-stage-foot{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin-top:.4rem;font-family:var(--f-mono);font-size:.72rem;color:var(--muted)}
     .cb-stage-foot #cb-token{color:var(--ink)}
     .cb-stage-foot #cb-token[data-dir="out"]{color:#126ba7}
     .cb-stage-foot #cb-token[data-dir="back"]{color:#2f8a4c}
     .cb-stage-foot .cb-sp{flex:1}
     .cb-stage-foot .btn{min-height:26px;padding:1px 8px;font-size:.75rem}
     @media(max-width:1080px){.cb-layout{grid-template-columns:1fr}.cb-registers{max-height:none}}
-    @media(max-width:760px){.cb-world{height:260px}.cb-stage-foot small{display:none}}
+    @media(max-width:760px){.cb-world{height:290px}.cb-stage-foot small{display:none}}
     </style>
     <div class="cb-layout"><div>
     <h3>CBFC · 初始化、正常运行与异常恢复</h3>
@@ -1173,18 +1185,30 @@ svg.fig .amk { stroke: var(--ink); stroke-width: 1; }
         <b class="is-rx">B · 接收端<small id="cb-rx-state"></small></b>
       </div>
       <div id="cb-world" class="cb-world" aria-label="CBFC 三维链路：A 发送端、B 接收端、数据轨与反馈轨"></div>
+      <div class="cb-legend" aria-label="CBFC 3D 图例">
+        <span><i style="--sw:#2596d1"></i>无损数据帧</span>
+        <span><i style="--sw:#64748b"></i>尽力而为旁路</span>
+        <span><i style="--sw:#22c55e"></i>CF_Update (8B CtlOS)</span>
+        <span><i style="--sw:#8b5cf6"></i>CC_Update (64B MAC)</span>
+        <span><i style="--sw:#4f46e5"></i>LLDP CBFC TLV</span>
+        <span><i style="--sw:#e2a41f"></i>信用占用 / 背压阻塞</span>
+        <span><i style="--sw:#d9383a"></i>丢包 / 泄漏 / 越界</span>
+      </div>
       <div class="cb-stage-foot">
         <b id="cb-token"></b>
-        <span>蓝轨 A → B（数据 / CC_Update） · 绿轨 B → A（CF_Update / LLDP）</span>
+        <small>左键平移 · 右键旋转 · 滚轮缩放 · 双击端口聚焦</small>
         <span class="cb-sp"></span>
-        <small>拖动平移 · 右键旋转 · 滚轮朝光标缩放 · 双击复位</small>
+        <button class="btn" id="cb-cam-iso" type="button">3D 透视</button>
+        <button class="btn" id="cb-cam-top" type="button">俯视</button>
+        <button class="btn" id="cb-cam-a" type="button">聚焦 A</button>
+        <button class="btn" id="cb-cam-b" type="button">聚焦 B</button>
         <button class="btn" id="cb-camera" type="button">复位视角</button>
       </div>
     </div><p class="note">VC 状态：<b>BE</b> 尽力而为 · <b>Want</b> 接收端申请无损 · <b>RTS</b> 发送端就绪 · <b>RTR</b> 接收端就绪 · <b>无损</b> 可按信用发送。方格右下数字为 S_VC_CU，点击方格切换观察 VC。</p>
     <div id="cb-map"></div><h4 id="cb-step"></h4>
     <p class="note">图中状态名描述当前仿真动作；寄存器面板显示所选 VC 与报文编码。</p></div><aside class="cb-registers"><h3>寄存器状态 · <span id="cb-active-vc"></span></h3><div id="cb-registers"></div></aside></div>
   </section>
-  <script src="visual-pcs-assets/pcs-cbfc-lab.js"></script>
+  <script src="visual-pcs-assets/pcs-cbfc-lab.js?v=2"></script>
   <section role="tabpanel" id="lab-llr" aria-labelledby="tab-llr" hidden tabindex="0">
     <div class="g800-controls">
       <label for="llr-scenario">场景</label>
@@ -1578,7 +1602,7 @@ svg.fig .amk { stroke: var(--ink); stroke-width: 1; }
 
 <script src="visual-pcs-assets/three.min.js"></script>
 <script src="visual-pcs-assets/OrbitControls.js"></script>
-<script src="visual-pcs-assets/pcs-cbfc-scene.js"></script>
+<script src="visual-pcs-assets/pcs-cbfc-scene.js?v=3"></script>
 <script>
 /* ---- model.js ---- */
 /* Pure model of the 200GBASE-R lane picture: PCS-to-SerDes mapping, RX demux
