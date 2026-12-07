@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AM 码对 IEEE 1588 时间精度的影响 · 3D 示意图（IEEE Std 802.3cx-2023）</title>
+<meta name="description" content="参考 IEEE Std 802.3cx-2023 Clause 90 与 Annex 90A，用交互式 3D 示意图演示对齐标记（AM）、Idle 速率适配与 DDMP 选择如何影响 1588 PTP 时间戳精度，以及 TX/RX_NUM_BIT_CHANGE (PDPDD) 动态补偿原理。">
+<link rel="stylesheet" href="visual-pcs-assets/fonts.css">
+<style>
+:root {
+  --paper: #f3f5f7;
+  --panel: #ffffff;
+  --ink: #18202b;
+  --ink-2: #3b4655;
+  --muted: #687384;
+  --rule: #d5dbe3;
+  --rule-2: #e6eaf0;
+  --scene-bg: #eef1f5;
+  --scene-box: #dde3eb;
+  --scene-edge: #8592a5;
+  --focus: #2b4bd6;
+  --good: #169c78;
+  --warn: #d97706;
+  --bad: #d9383a;
+  --am: #f97316;
+  --ddmp: #9333ea;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "Source Serif 4", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+:root[data-theme="dark"] {
+  --paper: #0f141b;
+  --panel: #161d27;
+  --ink: #e5e9ef;
+  --ink-2: #c1c9d4;
+  --muted: #8b96a6;
+  --rule: #2a3442;
+  --rule-2: #202937;
+  --scene-bg: #121922;
+  --scene-box: #253041;
+  --scene-edge: #6c7a8f;
+  --focus: #8ea6ff;
+  --good: #34d399;
+  --warn: #fbbf24;
+  --bad: #ff5d68;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--f-body); line-height: 1.55; }
+a { color: inherit; text-decoration-color: var(--scene-edge); text-underline-offset: 3px; }
+a:hover { text-decoration-color: currentColor; }
+code, .mono { font-family: var(--f-mono); font-size: .86em; }
+
+.mast {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px clamp(16px, 3vw, 36px); border-bottom: 1px solid var(--rule); background: var(--panel);
+}
+.brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.brand h1 { margin: 0; font-family: var(--f-display); font-size: 1.05rem; letter-spacing: .01em; }
+.brand span { font-family: var(--f-mono); font-size: .74rem; color: var(--muted); }
+.mast nav { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-family: var(--f-display); font-size: .85rem; }
+
+.page { max-width: 1520px; margin: 0 auto; padding: 14px clamp(14px, 2.5vw, 32px) 36px; display: grid; gap: 14px; }
+
+.toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  padding: 10px 14px; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px;
+}
+.toolbar label { display: inline-flex; align-items: center; gap: 6px; font-size: .84rem; color: var(--ink-2); }
+.toolbar select, .toolbar input[type="range"] { font: inherit; }
+select, .btn {
+  font-family: var(--f-display); font-size: .82rem; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 5px;
+  padding: 5px 10px; cursor: pointer; transition: border-color .15s, background .15s;
+}
+select:hover, .btn:hover { border-color: var(--ink-2); }
+.btn.is-active { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.btn-comp {
+  font-weight: 700; display: inline-flex; align-items: center; gap: 6px;
+  border-color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, var(--panel));
+}
+.btn-comp.is-on {
+  border-color: var(--good); background: color-mix(in srgb, var(--good) 16%, var(--panel));
+}
+.btn-comp i { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); display: inline-block; }
+.btn-comp.is-on i { background: var(--good); box-shadow: 0 0 6px var(--good); }
+
+.workspace {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 390px); gap: 14px; align-items: start;
+}
+@media (max-width: 1120px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+}
+
+.stage-card {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 10px;
+  padding: 10px 12px; display: grid; gap: 8px;
+}
+.stage-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+}
+.stage-head .group { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+
+.am-world {
+  position: relative; height: clamp(390px, 52vh, 540px);
+  border-radius: 7px; border: 1px solid var(--rule); overflow: hidden;
+  background: var(--scene-bg);
+}
+.am-world canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+.am3d-hud { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: hidden; }
+.am3d-tag {
+  position: absolute;
+  left: clamp(5.8rem, var(--x, 50%), calc(100% - 5.8rem));
+  top: 0; transform: translate(-50%, -50%); white-space: nowrap;
+  padding: 2px 7px; border-radius: 4px;
+  font-family: var(--f-mono); font-size: 10.5px; font-weight: 600;
+  color: var(--ink); background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rule) 85%, transparent);
+  backdrop-filter: blur(4px); box-shadow: 0 2px 6px #0002;
+}
+.am3d-tag[hidden] { display: none; }
+.am3d-tag.is-plane { border-inline-start: 3px solid #06b6d4; font-size: 10px; }
+.am3d-tag.is-mdi { border-inline-start-color: #eab308; }
+.am3d-tag.is-am { border-inline-start: 3px solid #f97316; }
+.am3d-tag.is-rx { border-inline-start: 3px solid #0ea5e9; }
+.am3d-tag.is-comp {
+  border-color: #22c55e; background: color-mix(in srgb, #22c55e 18%, var(--panel));
+  font-weight: 700; z-index: 4;
+}
+.am3d-tag.is-ideal { border-inline-start: 3px solid #169c78; font-size: 10px; }
+.am3d-tag.is-actual { border-inline-start: 3px solid #2f80c8; font-size: 10px; }
+.am3d-tag.is-delta {
+  font-size: 11px; font-weight: 700; padding: 3px 9px; z-index: 5;
+}
+.am3d-tag.is-delta[data-state="err"] {
+  border-color: var(--bad); background: color-mix(in srgb, var(--bad) 20%, var(--panel));
+}
+.am3d-tag.is-delta[data-state="comp"],
+.am3d-tag.is-delta[data-state="ok"] {
+  border-color: var(--good); background: color-mix(in srgb, var(--good) 18%, var(--panel));
+}
+
+.playback-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 6px 8px; background: var(--scene-bg); border-radius: 6px; font-size: .8rem;
+}
+.playback-row input[type="range"] { flex: 1; min-width: 140px; accent-color: var(--focus); }
+.phase-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.phase-pills .btn { font-size: .74rem; padding: 3px 7px; }
+
+.legend {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+  font-size: .76rem; color: var(--ink-2); padding-top: 2px;
+}
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; background: var(--sw); }
+.legend small { margin-inline-start: auto; font-family: var(--f-mono); font-size: .71rem; color: var(--muted); }
+
+.explain {
+  padding: 10px 12px; background: var(--scene-bg); border-inline-start: 3px solid var(--focus);
+  border-radius: 6px; font-size: .85rem;
+}
+.explain header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.explain h2 { margin: 0; font-family: var(--f-display); font-size: .95rem; }
+.explain .clause { font-family: var(--f-mono); font-size: .74rem; color: var(--muted); }
+.explain p { margin: 0; color: var(--ink-2); }
+
+.inspector { display: grid; gap: 10px; }
+.card {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px;
+}
+.card h3 {
+  margin: 0 0 8px; font-family: var(--f-display); font-size: .88rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kpi {
+  padding: 8px 10px; border: 1px solid var(--rule); border-radius: 7px; background: var(--scene-bg);
+}
+.kpi small { display: block; font-size: .72rem; color: var(--muted); }
+.kpi strong {
+  display: block; font-family: var(--f-mono); font-size: 1.15rem; font-variant-numeric: tabular-nums; margin-top: 2px;
+}
+.kpi.is-bad strong { color: var(--bad); }
+.kpi.is-good strong { color: var(--good); }
+.badge {
+  display: inline-block; padding: 2px 7px; border-radius: 99px; font-family: var(--f-mono); font-size: .7rem; font-weight: 700;
+}
+.badge.is-bad { background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--bad); }
+.badge.is-good { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); }
+
+.reg-table { width: 100%; border-collapse: collapse; font-size: .77rem; font-family: var(--f-mono); }
+.reg-table th, .reg-table td {
+  padding: 4px 5px; border-bottom: 1px solid var(--rule-2); vertical-align: top;
+}
+.reg-table th { text-align: left; color: var(--muted); font-weight: 500; }
+.reg-table td { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+.reg-table tr.is-hi td { color: var(--focus); font-weight: 700; }
+.reg-table tr.is-err td { color: var(--bad); font-weight: 700; }
+.reg-table tr.is-ok td { color: var(--good); font-weight: 700; }
+
+.formula-box {
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+  background: var(--scene-bg); font-family: var(--f-mono); font-size: .74rem; line-height: 1.65;
+  color: var(--ink-2); overflow-x: auto;
+}
+.formula-box b { color: var(--ink); }
+
+.table-section {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px;
+}
+.table-section h2 { margin: 0 0 4px; font-family: var(--f-display); font-size: 1rem; }
+.table-section .sub { margin: 0 0 10px; font-size: .82rem; color: var(--muted); }
+.t90a-wrap { overflow-x: auto; }
+.t90a { width: 100%; border-collapse: collapse; font-size: .8rem; font-family: var(--f-mono); }
+.t90a th, .t90a td { padding: 6px 8px; border-bottom: 1px solid var(--rule-2); text-align: right; white-space: nowrap; }
+.t90a th:first-child, .t90a td:first-child, .t90a td:last-child, .t90a th:last-child { text-align: left; }
+.t90a th { font-family: var(--f-display); font-size: .76rem; color: var(--muted); }
+.t90a tbody tr.is-pick { cursor: pointer; }
+.t90a tbody tr.is-pick:hover td { background: color-mix(in srgb, var(--focus) 8%, transparent); }
+.t90a tbody tr.is-selected td { background: color-mix(in srgb, var(--focus) 14%, transparent); font-weight: 700; }
+.bar-cell { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; min-width: 120px; }
+.bar-track { width: 64px; height: 7px; border-radius: 4px; background: var(--rule-2); overflow: hidden; display: inline-block; }
+.bar-fill { height: 100%; background: var(--am); border-radius: 4px; }
+.notes-list { margin: 10px 0 0; padding-left: 18px; font-size: .8rem; color: var(--ink-2); display: grid; gap: 4px; }
+</style>
+</head>
+<body>
+
+<header class="mast">
+  <div class="brand">
+    <h1>AM 码对 IEEE 1588 时间精度的影响 · 3D 交互示意图</h1>
+    <span>IEEE Std 802.3cx-2023 · Clause 90 &amp; Annex 90A</span>
+  </div>
+  <nav>
+    <a href="visual-pcs.html">Visual PCS 主实验</a>
+    <a href="../../pdf/IEEE%20Std%20802.3cx-2023.pdf" target="_blank" rel="noopener">IEEE 802.3cx-2023 原文 PDF</a>
+    <button type="button" class="btn" id="theme-toggle">深色模式</button>
+  </nav>
+</header>
+
+<main class="page">
+  <section class="toolbar" aria-label="仿真参数控制">
+    <label>演示场景
+      <select id="sel-scenario"></select>
+    </label>
+    <label>以太网速率
+      <select id="sel-rate"></select>
+    </label>
+    <label>DDMP 位置
+      <select id="sel-ddmp">
+        <option value="FIRST_SYMBOL" selected>SFD 后首符号（90.7 推荐 / 1588 对齐）</option>
+        <option value="SFD">SFD 起始字节（旧版兼容）</option>
+      </select>
+    </label>
+    <button type="button" class="btn btn-comp" id="btn-comp" aria-pressed="false">
+      <i></i><span>802.3cx PDPDD 动态补偿：关闭</span>
+    </button>
+  </section>
+
+  <section class="workspace">
+    <div class="stage-card">
+      <div class="stage-head">
+        <div class="group" role="group" aria-label="3D 视角预设">
+          <button type="button" class="btn" id="cam-iso">3D 透视</button>
+          <button type="button" class="btn" id="cam-side">侧视时差</button>
+          <button type="button" class="btn" id="cam-top">俯视对比</button>
+          <button type="button" class="btn" id="cam-am">聚焦 AM 注入</button>
+          <button type="button" class="btn" id="cam-mdi">聚焦 MDI 参考面</button>
+          <button type="button" class="btn" id="cam-reset">复位视角</button>
+        </div>
+        <div class="group phase-pills" role="group" aria-label="关键时刻定位">
+          <button type="button" class="btn" data-jump="0.08">① xMII 打戳</button>
+          <button type="button" class="btn" data-jump="0.34">② AM 插入/移除</button>
+          <button type="button" class="btn" data-jump="0.56">③ MDI 误差对比</button>
+          <button type="button" class="btn" data-jump="0.88">④ RX 接收 T2</button>
+        </div>
+      </div>
+
+      <div id="am-world" class="am-world" aria-label="AM 插入对 1588 时间精度影响的 3D 物理通路"></div>
+
+      <div class="playback-row">
+        <button type="button" class="btn is-active" id="btn-play">暂停</button>
+        <button type="button" class="btn" id="btn-restart">重播</button>
+        <label>速度
+          <select id="sel-speed">
+            <option value="0.35">0.35×</option>
+            <option value="0.6">0.6×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.6">1.6×</option>
+          </select>
+        </label>
+        <input type="range" id="scrubber" min="0" max="1000" value="560" aria-label="时间轴进度">
+        <span class="mono" id="phase-readout">56%</span>
+      </div>
+
+      <div class="legend" aria-label="3D 颜色图例">
+        <span><i style="--sw:#9333ea"></i>PTP DDMP（打戳参考位）</span>
+        <span><i style="--sw:#f97316"></i>AM 对齐标记</span>
+        <span><i style="--sw:#3b82f6"></i>PTP 帧数据</span>
+        <span><i style="--sw:#64748b"></i>Idle 空闲槽</span>
+        <span><i style="--sw:#d9383a"></i>未补偿时间戳误差 Δt</span>
+        <span><i style="--sw:#22c55e"></i>802.3cx TX/RX_NUM_BIT_CHANGE 补偿</span>
+        <small>左键平移 · 右键旋转 · 滚轮缩放 · 双击复位</small>
+      </div>
+
+      <article class="explain">
+        <header>
+          <h2 id="sc-title"></h2>
+          <span class="clause" id="sc-clause"></span>
+        </header>
+        <p id="sc-summary"></p>
+      </article>
+    </div>
+
+    <aside class="inspector" aria-label="IEEE 802.3cx 实时推演与寄存器面板">
+      <section class="card">
+        <h3>
+          <span>1588 时间精度评估</span>
+          <span class="badge" id="grade-badge">超亚纳秒门限</span>
+        </h3>
+        <div class="kpi-grid">
+          <div class="kpi" id="kpi-path">
+            <small>单向时间戳误差 Δt</small>
+            <strong id="val-path-err">0.00 ns</strong>
+          </div>
+          <div class="kpi" id="kpi-clock">
+            <small>PTP 钟差影响（Δt / 2）</small>
+            <strong id="val-clock-err">0.00 ns</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3><span>Clause 90 / 45 动态信号与寄存器</span><span class="mono" id="rate-chip" style="color:var(--muted);font-size:.75rem"></span></h3>
+        <table class="reg-table">
+          <tbody>
+            <tr><th>选定速率 / 1 bit 时间</th><td id="r-bit"></td></tr>
+            <tr><th>AM / CWM 规格</th><td id="r-am"></td></tr>
+            <tr><th>TX xMII 捕获时刻 T1</th><td id="r-t1"></td></tr>
+            <tr><th>静态 TX 延迟 PDD1（3.1801–04/09–10）</th><td id="r-pdd1"></td></tr>
+            <tr id="row-tx-pdpdd"><th>TX_NUM_BIT_CHANGE&lt;15:0&gt;</th><td id="r-tx-bits"></td></tr>
+            <tr><th>TX 动态时延 PDPDD_tx × bit_time</th><td id="r-tx-ns"></td></tr>
+            <tr><th>TX MDI 物理发射时刻（真值）</th><td id="r-tx-true"></td></tr>
+            <tr id="row-tx-calc"><th>TimeSync 计算发射时刻</th><td id="r-tx-calc"></td></tr>
+            <tr id="row-rx-pdpdd"><th>RX_NUM_BIT_CHANGE&lt;15:0&gt;</th><td id="r-rx-bits"></td></tr>
+            <tr><th>RX 动态时延 PDPDD_rx × bit_time</th><td id="r-rx-ns"></td></tr>
+            <tr><th>Clause 45 亚纳秒分辨率</th><td>2⁻¹⁶ ns ≈ 15.26 fs</td></tr>
+          </tbody>
+        </table>
+        <div class="formula-box" id="formula-box"></div>
+      </section>
+
+      <section class="card">
+        <h3>为何 AM 影响无法靠静态寄存器抵消？</h3>
+        <ul class="notes-list" style="margin-top:0">
+          <li><b>多 Lane / FEC（90.7.1 &amp; 90A.7）</b>：TX 分发与 RX 合并的延迟变化互为镜像，两者之和恒为常数，可通过静态寄存器（TX 报最大、RX 报最小）精确建模。</li>
+          <li><b>AM / CWM / Idle 增删（90.7.2 &amp; 90A.5）</b>：在 TX 插入与 RX 移除之间<b>不守恒</b>，且发生时机相对 PTP 报文随机，会引起瞬时延迟跳变。</li>
+          <li><b>802.3cx 解决方案</b>：PHY 通过 16 位有符号逻辑信号 <code>TX/RX_NUM_BIT_CHANGE&lt;15:0&gt;</code> 随每个 xMII 拍向 gRS 上报 <code>PDPDD</code>，使动态变化等效移至 xMII 外侧，从而保持静态 PDD 寄存器恒定并实现亚纳秒精度。</li>
+        </ul>
+      </section>
+    </aside>
+  </section>
+
+  <section class="table-section" aria-label="IEEE Std 802.3cx-2023 表 90A-1 误差对照表">
+    <h2>IEEE Std 802.3cx-2023 · 表 90A-1：各速率潜在 1588 时间戳精度损伤（单端口单方向，ns）</h2>
+    <p class="sub">点击 10G–400G 任意速率行即可切换上方 3D 场景参数并实时对比补偿前后差异。</p>
+    <div class="t90a-wrap">
+      <table class="t90a" id="t90a">
+        <thead>
+          <tr>
+            <th>以太网速率</th>
+            <th>DDMP 不一致（1 字节）</th>
+            <th>单次 Idle 增删</th>
+            <th>AM / CWM 插入移除</th>
+            <th>PCS 多 Lane 分发/合并</th>
+            <th>说明（Table 90A-1 脚注）</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <ul class="notes-list">
+      <li>a. DDMP 不一致列仅计入 SFD 与 SFD 后首符号相邻时的 1 字节时差；若无动态补偿且其间插入 AM/CWM，误差还将叠加 AM/CWM 时长（90A.3）。</li>
+      <li>b. 200G / 400G（含 RS-FEC）的多 Lane 分发/合并由 FEC 子层明确定义，不存在实现自由度引起的不确定性（表 90A-1 注 g）。</li>
+      <li>c. 启用 802.3cx 的 <code>TX_NUM_BIT_CHANGE</code> / <code>RX_NUM_BIT_CHANGE</code> 与 <code>3.1809–3.1812</code> 亚纳秒寄存器后，AM/CWM 与 Idle 引入的瞬时误差均可完全补偿。</li>
+    </ul>
+  </section>
+</main>
+
+<script src="visual-pcs-assets/three.min.js"></script>
+<script src="visual-pcs-assets/OrbitControls.js"></script>
+<script src="visual-pcs-assets/am-1588-scene.js?v=2"></script>
+<script>
+(() => {
+  'use strict';
+  const { RATES, SCENARIOS, create } = window.AM1588;
+  const $ = id => document.getElementById(id);
+
+  // Full Table 90A-1 dataset (10M through 400G)
+  const TABLE_90A1 = [
+    ['10M',  800,   400,   null,  null,  '传统速率，无 AM / 多 Lane'],
+    ['100M', 80,    40,    null,  null,  '传统速率，无 AM / 多 Lane'],
+    ['1G',   8,     16,    null,  null,  '1000BASE-X 为 16 ns，1000BASE-T 为 8 ns'],
+    ['2.5G', 3.2,   12.8,  null,  null,  'N/A（FEC 确定性处理）'],
+    ['5G',   1.6,   6.4,   null,  null,  'N/A（FEC 确定性处理）'],
+    ['10G',  0.8,   3.2,   null,  null,  '10GBASE-R 无 AM，仅 Idle 速率适配'],
+    ['25G',  0.32,  1.28,  10.24, null,  '256 bit AM（4×64b RS-FEC）'],
+    ['40G',  0.20,  1.60,  6.40,  4.80,  '4 PCS Lane × 64b AM'],
+    ['50G',  0.16,  1.28,  5.12,  3.84,  '256 bit AM · 4 PCS Lane'],
+    ['100G', 0.08,  0.64,  12.80, 12.16, '20 PCS Lane × 64b AM（单次 AM 损伤最大）'],
+    ['200G', 0.04,  0.32,  2.56,  null,  '8 PCS Lane · 512b AM 组（RS-FEC）'],
+    ['400G', 0.02,  0.16,  2.56,  null,  '16 PCS Lane · 1024b AM 组（RS-FEC）']
+  ];
+
+  // Populate scenario & rate dropdowns
+  const selScenario = $('sel-scenario');
+  Object.entries(SCENARIOS).forEach(([id, sc]) => selScenario.add(new Option(sc.title, id)));
+  const selRate = $('sel-rate');
+  Object.entries(RATES).forEach(([id, r]) => selRate.add(new Option(r.label + (r.hasAm ? ' · AM ' + r.amNs.toFixed(2) + ' ns' : ' · 仅 Idle'), id)));
+  selRate.value = '100G';
+
+  // Render Table 90A-1
+  const tbody = $('t90a').querySelector('tbody');
+  TABLE_90A1.forEach(([key, ddmp, idle, am, lane, note]) => {
+    const tr = document.createElement('tr');
+    const selectable = Boolean(RATES[key]);
+    if (selectable) {
+      tr.className = 'is-pick';
+      tr.dataset.rate = key;
+      tr.onclick = () => {
+        selRate.value = key;
+        applyControlState();
+      };
+    }
+    const fmt = v => v == null ? '<span style="color:var(--muted)">N/A</span>' : v.toFixed(2);
+    const amBar = am == null
+      ? '<span style="color:var(--muted)">N/A</span>'
+      : '<span class="bar-cell"><span class="bar-track"><span class="bar-fill" style="width:' + Math.min(100, (am / 12.8) * 100).toFixed(1) + '%"></span></span>' + am.toFixed(2) + '</span>';
+    tr.innerHTML = '<td>' + key + '</td><td>' + fmt(ddmp) + '</td><td>' + fmt(idle) + '</td><td>' + amBar + '</td><td>' + fmt(lane) + '</td><td>' + note + '</td>';
+    tbody.appendChild(tr);
+  });
+
+  const scrubber = $('scrubber');
+  let scrubbing = false;
+  let compEnabled = false;
+  let playing = true;
+
+  function renderInspector(m, progress) {
+    if (!scrubbing) {
+      scrubber.value = Math.round(progress * 1000);
+      $('phase-readout').textContent = Math.round(progress * 100) + '%';
+    }
+    $('sc-title').textContent = m.sc.title;
+    $('sc-clause').textContent = m.sc.clause;
+    $('sc-summary').textContent = m.sc.summary;
+    $('rate-chip').textContent = m.rate.label;
+
+    const absErr = Math.abs(m.netPathErrNs);
+    const isClean = absErr < 0.001;
+    $('val-path-err').textContent = (m.netPathErrNs >= 0 ? '+' : '') + m.netPathErrNs.toFixed(3) + ' ns';
+    $('val-clock-err').textContent = (m.clockOffsetErrNs >= 0 ? '+' : '') + m.clockOffsetErrNs.toFixed(3) + ' ns';
+    $('kpi-path').className = 'kpi ' + (isClean ? 'is-good' : 'is-bad');
+    $('kpi-clock').className = 'kpi ' + (isClean ? 'is-good' : 'is-bad');
+    const badge = $('grade-badge');
+    badge.className = 'badge ' + (isClean ? 'is-good' : 'is-bad');
+    badge.textContent = isClean ? '满足亚纳秒精度 (<1 ns)' : '超出亚纳秒门限';
+
+    $('r-bit').textContent = m.rate.gbps + ' Gbps · ' + m.rate.bitNs + ' ns/bit';
+    $('r-am').textContent = m.rate.amDesc;
+    $('r-t1').textContent = m.T1.toFixed(3) + ' ns';
+    $('r-pdd1').textContent = m.PDD1.toFixed(3) + ' ns';
+    $('r-tx-bits').textContent = (m.pdpddTxBits > 0 ? '+' : '') + m.pdpddTxBits + ' bit (' + m.txNumBitHex + ')';
+    $('r-tx-ns').textContent = (m.txDeltaNs >= 0 ? '+' : '') + m.txDeltaNs.toFixed(3) + ' ns';
+    $('r-tx-true').textContent = m.actualTxMdi.toFixed(3) + ' ns';
+    $('r-tx-calc').textContent = m.calcTxMdi.toFixed(3) + ' ns';
+    $('r-rx-bits').textContent = (m.pdpddRxBits > 0 ? '+' : '') + m.pdpddRxBits + ' bit (' + m.rxNumBitHex + ')';
+    $('r-rx-ns').textContent = (m.rxDeltaNs >= 0 ? '+' : '') + m.rxDeltaNs.toFixed(3) + ' ns';
+
+    $('row-tx-pdpdd').className = m.pdpddTxBits !== 0 ? (m.comp ? 'is-ok' : 'is-hi') : '';
+    $('row-rx-pdpdd').className = m.pdpddRxBits !== 0 ? (m.comp ? 'is-ok' : 'is-hi') : '';
+    $('row-tx-calc').className = isClean ? 'is-ok' : 'is-err';
+
+    if (m.sc.kind === 'rx-am-remove') {
+      $('formula-box').innerHTML = m.comp
+        ? '<b>Annex 90A.5.2（启用 RX_NUM_BIT_CHANGE）：</b><br>T_MDI_rx = T2 − (PDD2 + PDPDD_rx × bit_time)<br>= ' + m.actualT2.toFixed(3) + ' − (' + m.PDD2.toFixed(3) + ' ' + m.rxDeltaNs.toFixed(3) + ') = <b>' + m.calcRxMdi.toFixed(3) + ' ns</b>（误差 0.000 ns）'
+        : '<b>传统静态（无 RX_NUM_BIT_CHANGE）：</b><br>T_MDI_rx = T2 − PDD2 = ' + m.actualT2.toFixed(3) + ' − ' + m.PDD2.toFixed(3) + ' = <b>' + m.calcRxMdi.toFixed(3) + ' ns</b><br>真实到达 = ' + m.actualRxMdi.toFixed(3) + ' ns（偏差 ' + (m.rxErrNs >= 0 ? '+' : '') + m.rxErrNs.toFixed(3) + ' ns）';
+    } else {
+      $('formula-box').innerHTML = m.comp
+        ? '<b>Annex 90A.5.1（启用 TX_NUM_BIT_CHANGE）：</b><br>T_MDI_tx = T1 + (PDD1 + PDPDD_tx × bit_time)<br>= ' + m.T1.toFixed(3) + ' + (' + m.PDD1.toFixed(3) + ' + ' + m.txDeltaNs.toFixed(3) + ') = <b>' + m.calcTxMdi.toFixed(3) + ' ns</b>' + (m.extraStaticErrNs ? '（DDMP 仍差 ' + m.extraStaticErrNs.toFixed(2) + ' ns）' : '（误差 0.000 ns）')
+        : '<b>传统静态（无 TX_NUM_BIT_CHANGE）：</b><br>T_MDI_tx = T1 + PDD1 = ' + m.T1.toFixed(3) + ' + ' + m.PDD1.toFixed(3) + ' = <b>' + m.calcTxMdi.toFixed(3) + ' ns</b><br>真实发射 = ' + m.actualTxMdi.toFixed(3) + ' ns（偏差 ' + (m.txErrNs >= 0 ? '+' : '') + m.txErrNs.toFixed(3) + ' ns）';
+    }
+
+    tbody.querySelectorAll('tr[data-rate]').forEach(tr => {
+      tr.classList.toggle('is-selected', tr.dataset.rate === m.rate.label.replace('BASE-R', ''));
+    });
+  }
+
+  const sceneCtrl = create({
+    T: window.THREE,
+    host: $('am-world'),
+    onMetrics: renderInspector
+  });
+
+  function applyControlState() {
+    if (!sceneCtrl) return;
+    sceneCtrl.setState({
+      rate: selRate.value,
+      scenario: selScenario.value,
+      ddmp: $('sel-ddmp').value,
+      compensate: compEnabled,
+      playing,
+      speed: Number($('sel-speed').value)
+    });
+  }
+
+  selScenario.onchange = () => {
+    sceneCtrl.setState({ scenario: selScenario.value, progress: 0.56 });
+    applyControlState();
+  };
+  selRate.onchange = applyControlState;
+  $('sel-ddmp').onchange = applyControlState;
+  $('sel-speed').onchange = applyControlState;
+
+  const btnComp = $('btn-comp');
+  btnComp.onclick = () => {
+    compEnabled = !compEnabled;
+    btnComp.classList.toggle('is-on', compEnabled);
+    btnComp.setAttribute('aria-pressed', String(compEnabled));
+    btnComp.querySelector('span').textContent = '802.3cx PDPDD 动态补偿：' + (compEnabled ? '开启' : '关闭');
+    applyControlState();
+  };
+
+  const btnPlay = $('btn-play');
+  btnPlay.onclick = () => {
+    playing = !playing;
+    btnPlay.textContent = playing ? '暂停' : '播放';
+    btnPlay.classList.toggle('is-active', playing);
+    applyControlState();
+  };
+  $('btn-restart').onclick = () => {
+    playing = true;
+    btnPlay.textContent = '暂停';
+    btnPlay.classList.add('is-active');
+    sceneCtrl.setState({ progress: 0.02, playing: true });
+  };
+
+  scrubber.oninput = () => {
+    scrubbing = true;
+    playing = false;
+    btnPlay.textContent = '播放';
+    btnPlay.classList.remove('is-active');
+    const p = Number(scrubber.value) / 1000;
+    $('phase-readout').textContent = Math.round(p * 100) + '%';
+    sceneCtrl.setState({ progress: p, playing: false });
+  };
+  scrubber.onchange = () => { scrubbing = false; };
+
+  document.querySelectorAll('[data-jump]').forEach(btn => {
+    btn.onclick = () => {
+      playing = false;
+      btnPlay.textContent = '播放';
+      btnPlay.classList.remove('is-active');
+      const p = Number(btn.dataset.jump);
+      sceneCtrl.setState({ progress: p, playing: false });
+    };
+  });
+
+  const camMap = [['cam-iso', 'iso'], ['cam-side', 'side'], ['cam-top', 'top'], ['cam-am', 'am'], ['cam-mdi', 'mdi'], ['cam-reset', 'iso']];
+  camMap.forEach(([id, preset]) => {
+    $(id).onclick = () => sceneCtrl && sceneCtrl.setCameraPreset(preset);
+  });
+
+  // Light / Dark theme toggle
+  const themeBtn = $('theme-toggle');
+  themeBtn.onclick = () => {
+    const dark = document.documentElement.dataset.theme === 'dark';
+    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+    themeBtn.textContent = dark ? '深色模式' : '浅色模式';
+  };
+
+  applyControlState();
+})();
+</script>
+</body>
+</html>
