@@ -595,7 +595,7 @@ def resolve_prism_languages(fence_langs, deps, aliases):
     resolved = set()
     pending = []
     for name in fence_langs:
-        canonical = aliases.get(name, name)
+        canonical = "batch" if name == "bat" else aliases.get(name, name)
         pending.append(PRISM_LANG_FALLBACK.get(canonical, canonical))
     while pending:
         name = pending.pop(0)
