@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<div id="app"></div>
+<script>window.$docsify = { el: '#app' };</script>
+<script src="../../docs/lib/docsify.min.js"></script>
+<script>const reading = window.marked;</script>
+<script src="../../docs/lib/marked.min.js"></script>
+<pre id="result">pending</pre>
+<script>
+const row = '| **`1`**：MAC 正在发送 **IDLE（空闲码字）**，即当前正在发送。<br>**`0`**：MAC 当前不空闲。 |';
+const source = '| 含义 |\n| --- |\n' + row;
+function contents(html) {
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  return root.querySelector('td').innerHTML;
+}
+const actual = contents(reading(source));
+const expected = contents(window.marked.parse(source));
+document.querySelector('#result').textContent =
+  actual === expected && actual.includes('<br><strong><code>0</code></strong>：')
+    ? 'PASS' : 'FAIL ' + actual;
+</script>

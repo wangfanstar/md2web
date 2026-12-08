@@ -518,6 +518,21 @@ def patch_docsify_file_router():
     print("  [修补] docsify.min.js 已添加 file:// hash 路由兼容")
 
 
+def patch_docsify_markdown_punctuation():
+    """让内置 marked 在中文标点旁正确判定强调分隔符。"""
+    path = LIB_DIR / "docsify.min.js"
+    if not path.is_file():
+        return
+    source = path.read_text(encoding="utf-8")
+    marker = '_punctuation:"'
+    punctuation = '，。！？：；、（）【】《》〈〉「」『』“”‘’…—'
+    if marker + punctuation not in source:
+        if source.count(marker) != 1:
+            print("  [警告] 未定位 Docsify 内置 marked 的标点表，跳过强调修补")
+            return
+        path.write_text(source.replace(marker, marker + punctuation), encoding="utf-8")
+
+
 def patch_docsify_css():
     """移除主题 CSS 中的外部字体 @import，避免断网时请求 Google Fonts。"""
     css_path = LIB_DIR / "docsify.min.css"
@@ -2348,6 +2363,7 @@ def main(argv=None):
         print("1. 检查离线依赖...")
         ensure_assets(offline=args.offline)
         patch_docsify_file_router()
+        patch_docsify_markdown_punctuation()
         patch_docsify_css()
         ensure_prism_components(MD_DIR, md_files, offline=args.offline, contents=contents)
         generate_custom_search_assets()
