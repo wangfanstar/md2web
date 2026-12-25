@@ -7,8 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_NAME = 'md2web_config.json'
-FIELDS = ('auth', 'sync', 'repositories', 'folderGroups', 'siteBackup', 'ai', 'credentials',
-          'authorization', 'cache', 'historyCompare', 'uploads', 'pathAliases', 'entryAliases', 'configSchemaVersion')
+FIELDS = ('auth', 'sync', 'repositories', 'folderGroups', 'siteBackup', 'ai', 'gtFeedback',
+          'credentials', 'authorization', 'cache', 'historyCompare', 'uploads', 'pathAliases',
+          'entryAliases', 'configSchemaVersion')
+# 新配置段上线前保存的方案没有这些字段，加载时沿用运行配置，不能强行清空。
+OPTIONAL_FIELDS = ('gtFeedback',)
 # 配置页固定可选的三套配置：主配置、默认配置、备份配置
 PRESETS = (
     ('md2web_config.json', '主配置'),
@@ -173,9 +176,11 @@ def validate_data(data):
     data.setdefault('configSchemaVersion', 2)
     if set(data) - set(FIELDS) - {'schemaVersion'} or data.get('schemaVersion', 1) != 1:
         raise ConfigError('方案格式无效；只能包含仓库、认证、分组、同步、备份和 AI 设置，不能导入服务密钥或数据库位置')
-    if set(FIELDS) - set(data):
+    if (set(FIELDS) - set(OPTIONAL_FIELDS)) - set(data):
         raise ConfigError('方案内容不完整，请从配置页「另存为新方案」创建')
     for key in FIELDS:
+        if key in OPTIONAL_FIELDS and key not in data:
+            continue
         if key == 'configSchemaVersion':
             if data[key] != 2:
                 raise ConfigError('不支持的配置版本')
@@ -192,6 +197,8 @@ def apply_data(current, docs, name, data):
     data = validate_data(data)
     payload = config_to_json(current)
     for field in FIELDS:
+        if field in OPTIONAL_FIELDS and field not in data:
+            continue
         payload[field] = data[field]
     payload['profileName'] = validate_name(name)
     return save_config(current['path'], payload, docs, create_mounts=False)

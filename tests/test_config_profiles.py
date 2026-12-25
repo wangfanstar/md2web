@@ -105,6 +105,29 @@ class ConfigProfileTests(unittest.TestCase):
         self.assertEqual(restored['credentials'], payload['credentials'])
         self.assertNotIn('test password', json.dumps(config.public_config(restored)))
 
+    def test_gt_feedback_profile_round_trip_and_legacy_profile_compatibility(self):
+        payload = config.config_to_json(self.loaded)
+        payload['gtFeedback']['publicBaseUrl'] = 'http://example.test:8882'
+        payload['gtFeedback']['aiDocs']['mount'] = 'md/GT_知识库/AI文档'
+        saved = config.save_config(self.path, payload, self.docs, create_mounts=False)
+        data = profiles.read_profile(self.docs, profiles.DEFAULT_NAME)
+        self.assertEqual(data['gtFeedback']['publicBaseUrl'], 'http://example.test:8882')
+        self.assertEqual(data['gtFeedback']['aiDocs']['mount'], 'md/GT_知识库/AI文档')
+        restored = profiles.select(saved, self.docs, profiles.DEFAULT_NAME)
+        self.assertEqual(restored['gt_feedback']['public_base_url'], 'http://example.test:8882')
+        self.assertEqual(restored['gt_feedback']['ai_docs']['mount'], 'md/GT_知识库/AI文档')
+
+        # 升级前保存的方案没有 gtFeedback：仍可加载，并保留运行配置中的已有值。
+        payload['gtFeedback']['publicBaseUrl'] = 'http://runtime.test:8882'
+        updated = config.save_config(self.path, payload, self.docs, create_mounts=False)
+        for folder in (self.docs / 'html', profiles.private_dir(self.docs)):
+            legacy = json.loads((folder / profiles.DEFAULT_NAME).read_text(encoding='utf-8'))
+            legacy.pop('gtFeedback', None)
+            (folder / profiles.DEFAULT_NAME).write_text(
+                json.dumps(legacy, ensure_ascii=False), encoding='utf-8')
+        loaded = profiles.initialize(updated, self.docs)
+        self.assertEqual(loaded['gt_feedback']['public_base_url'], 'http://runtime.test:8882')
+
     def test_startup_recovers_malformed_profile_from_last_saved_copy(self):
         mirror = self.docs / 'html/md2web_config.json'
         mirror.write_text('{broken', encoding='utf-8')
