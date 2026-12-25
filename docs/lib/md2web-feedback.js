@@ -478,6 +478,11 @@
     '.feedback-badge.in_progress{background:#eef4fd;color:#1f6feb;}',
     '.feedback-badge.resolved{background:#ecfdf5;color:#047857;}',
     '.feedback-badge.closed{background:#f1f5f9;color:#64748b;}',
+    '.feedback-badge.ai{background:rgba(56,189,248,.16);color:#0369a1;border:1px solid rgba(56,189,248,.55);text-align:center;}',
+    '.feedback-ai-meta{margin:7px 0 0;color:#64748b;font-size:11.5px;}',
+    '.feedback-ai-meta summary{cursor:pointer;color:#0369a1;font-weight:600;}',
+    '.feedback-ai-meta>div{display:flex;flex-wrap:wrap;gap:4px 12px;padding:5px 0 0;line-height:1.6;}',
+    '.feedback-ai-meta b{color:#475569;font-weight:600;}',
     '.feedback-body-text{color:#334155;font-size:13px;line-height:1.7;margin:9px 0 0;white-space:pre-wrap;word-break:break-word;}',
     '.feedback-note-box{background:#f0f7ff;border-radius:8px;color:#1e3a8a;font-size:12.5px;line-height:1.6;margin-top:10px;',
     'padding:8px 11px;}',
@@ -544,8 +549,27 @@
   }
 
   function pageHref(page) {
-    var value = String(page || '').trim().replace(/^#\/?/, '').replace(/\.md$/i, '');
+    var value = String(page || '').trim().replace(/\.md$/i, '');
+    if (!/^md\//.test(value)) {
+      return '';
+    }
     return value ? 'html/index_all.html#/' + encodeURI(value) : '';
+  }
+
+  function aiMetaSummary(meta) {
+    if (!meta || typeof meta !== 'object') {
+      return '';
+    }
+    var rows = [];
+    ['assistant', 'client', 'model', 'user', 'traceId', 'sessionId', 'pageUrl', 'tool'].forEach(function (key) {
+      if (meta[key] !== undefined && meta[key] !== null && String(meta[key]).trim()) {
+        rows.push('<span><b>' + escapeHtml(key) + '：</b>' + escapeHtml(String(meta[key]).trim()) + '</span>');
+      }
+    });
+    if (!rows.length) {
+      return '';
+    }
+    return '<details class="feedback-ai-meta"><summary>AI 提交信息</summary><div>' + rows.join('') + '</div></details>';
   }
 
   function canDelete(item) {
@@ -558,14 +582,23 @@
   function feedbackCard(item) {
     var status = state.statuses[item.status] ? item.status : 'open';
     var author = item.author_name || '读者';
+    var isAi = item.source === 'ai';
     var meta = [
       '<span>#' + item.id + '</span>',
       '<span>' + escapeHtml(author) + '</span>',
       '<span>' + escapeHtml(formatTime(item.created_at)) + '</span>'
     ];
+    if (isAi) {
+      meta.push('<span class="feedback-badge ai">AI 提交</span>');
+    }
     if (item.page) {
-      meta.push('<a href="' + escapeHtml(pageHref(item.page)) + '" target="_blank" rel="noopener" title="打开相关页面">'
-        + escapeHtml(item.page) + '</a>');
+      var href = pageHref(item.page);
+      if (href) {
+        meta.push('<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener" title="打开相关页面">'
+          + escapeHtml(item.page) + '</a>');
+      } else {
+        meta.push('<span>' + escapeHtml(item.page) + '</span>');
+      }
     }
     var adminTools = state.isAdmin
       ? '<div class="feedback-admin" data-feedback-admin="' + item.id + '">'
@@ -584,7 +617,7 @@
         + ' title="删除这条反馈（不可恢复）">删除</button>'
       : '';
     return [
-      '<article class="feedback-card status-' + escapeHtml(status) + '">',
+      '<article class="feedback-card status-' + escapeHtml(status) + '" id="feedback-' + escapeHtml(item.id) + '">',
       '<div class="feedback-card-head">',
       '<span class="feedback-avatar" aria-hidden="true">' + escapeHtml(author.slice(0, 1).toUpperCase()) + '</span>',
       '<div class="feedback-title-block">',
@@ -593,6 +626,7 @@
       '</div>',
       '<span class="feedback-badge ' + escapeHtml(status) + '">' + escapeHtml(statusLabel(item.status)) + '</span>',
       '</div>',
+      aiMetaSummary(item.source_meta),
       '<p class="feedback-body-text">' + escapeHtml(item.body) + '</p>',
       (item.images && item.images.length)
         ? '<div class="feedback-shots">' + item.images.map(function (path) {

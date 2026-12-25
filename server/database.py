@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .passwords import hash_password
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # 兼容目标：RHEL7 自带 SQLite 3.7.17（Python 3.6 的 sqlite3）。
 # Windows 端也必须只写这些版本能解析的对象，保证 data/ 数据库可在两个平台间直接共用。
@@ -355,6 +355,14 @@ def migrate(conn, logger=None):
                 conn.execute('CREATE INDEX IF NOT EXISTS idx_audit_action_resource ON audit_events (action, resource)')
             if version < 14:
                 conn.execute('CREATE TABLE IF NOT EXISTS user_ai_configs (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, config_secret TEXT NOT NULL, updated_at TEXT NOT NULL)')
+            if version < 15:
+                existing_feedback_columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(feedback)")
+                }
+                for column_name, ddl in MIGRATION_V15_COLUMNS:
+                    if column_name not in existing_feedback_columns:
+                        conn.execute(ddl)
+                conn.executescript(MIGRATION_V15_TABLES_SQL)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     sanitize_schema(conn, logger)
     return SCHEMA_VERSION
@@ -492,6 +500,65 @@ ALTER TABLE feedback ADD COLUMN images TEXT;
 ALTER TABLE feedback ADD COLUMN attachments TEXT;
 """
 
+# v15：AI 反馈令牌、AI 反馈来源/幂等与 AI 文档提交记录
+MIGRATION_V15_COLUMNS = (
+    ("source", "ALTER TABLE feedback ADD COLUMN source TEXT NOT NULL DEFAULT 'web'"),
+    ("ai_token_id", "ALTER TABLE feedback ADD COLUMN ai_token_id INTEGER"),
+    ("idempotency_key", "ALTER TABLE feedback ADD COLUMN idempotency_key TEXT"),
+    ("request_hash", "ALTER TABLE feedback ADD COLUMN request_hash TEXT"),
+    ("source_meta", "ALTER TABLE feedback ADD COLUMN source_meta TEXT"),
+)
+MIGRATION_V15_TABLES_SQL = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_ai_idem ON feedback(ai_token_id, idempotency_key);
+CREATE TABLE IF NOT EXISTS feedback_ai_tokens (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    owner_user_id INTEGER NOT NULL REFERENCES users (id),
+    author_name TEXT NOT NULL,
+    scopes TEXT NOT NULL DEFAULT 'feedback:write',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    last_used_at TEXT,
+    revoked_at TEXT,
+    created_by INTEGER REFERENCES users (id)
+);
+CREATE TABLE IF NOT EXISTS ai_doc_submissions (
+    id INTEGER PRIMARY KEY,
+    token_id INTEGER NOT NULL REFERENCES feedback_ai_tokens (id),
+    actor_id INTEGER NOT NULL REFERENCES users (id),
+    path TEXT NOT NULL,
+    month_folder TEXT,
+    title TEXT,
+    mode TEXT NOT NULL DEFAULT 'create',
+    content_hash TEXT NOT NULL,
+    body_hash TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    idempotency_key TEXT,
+    source_meta TEXT,
+    summary TEXT,
+    tags TEXT,
+    source_ip TEXT,
+    client_ip TEXT,
+    forwarded_for TEXT,
+    server_addr TEXT,
+    build_by TEXT,
+    linux_ver TEXT,
+    build_meta TEXT,
+    metadata_snapshot TEXT,
+    response_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_doc_idem ON ai_doc_submissions(token_id, idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_ai_doc_path ON ai_doc_submissions(path, id);
+"""
+MIGRATION_V15_SQL = (
+    "\n".join(ddl for _, ddl in MIGRATION_V15_COLUMNS) + "\n" + MIGRATION_V15_TABLES_SQL
+)
+
 FEEDBACK_STATUSES = ("open", "in_progress", "resolved", "closed")
 FEEDBACK_STATUS_LABELS = {
     "open": "待处理",
@@ -501,8 +568,8 @@ FEEDBACK_STATUS_LABELS = {
 }
 
 
-def _feedback_payload(row):
-    """把 feedback 行转换为字典：images/attachments 解析为列表。"""
+def _feedback_payload(row, internal=False):
+    """把 feedback 行转换为字典：images/attachments 与 source_meta 解析为对象。"""
     item = dict(row)
     for key in ("images", "attachments"):
         try:
@@ -510,6 +577,16 @@ def _feedback_payload(row):
         except (TypeError, ValueError):
             value = []
         item[key] = value if isinstance(value, list) else []
+    try:
+        meta = json.loads(item.get("source_meta") or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    item["source_meta"] = meta if isinstance(meta, dict) else {}
+    if not item.get("source"):
+        item["source"] = "web"
+    if not internal:
+        for key in ("ai_token_id", "idempotency_key", "request_hash"):
+            item.pop(key, None)
     return item
 
 
@@ -518,22 +595,169 @@ def _feedback_json(values):
 
 
 def create_feedback(conn, author_id, author_name, title, body, page=None,
-                    images=None, attachments=None, now=None):
+                    images=None, attachments=None, now=None,
+                    source="web", ai_token_id=None, idempotency_key=None,
+                    request_hash=None, source_meta=None):
     timestamp = now or now_iso()
+    meta_text = json.dumps(source_meta or {}, ensure_ascii=False) if source_meta is not None else None
     with conn:
         cursor = conn.execute(
             "INSERT INTO feedback (author_id, author_name, title, body, page, status,"
-            " images, attachments, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
+            " images, attachments, created_at, updated_at, source, ai_token_id,"
+            " idempotency_key, request_hash, source_meta)"
+            " VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (author_id, author_name, title, body, page, _feedback_json(images),
-             _feedback_json(attachments), timestamp, timestamp),
+             _feedback_json(attachments), timestamp, timestamp,
+             source or "web", ai_token_id, idempotency_key, request_hash, meta_text),
         )
     return cursor.lastrowid
 
 
+def get_feedback_by_idempotency(conn, ai_token_id, idempotency_key):
+    if ai_token_id is None or not idempotency_key:
+        return None
+    row = conn.execute(
+        "SELECT * FROM feedback WHERE ai_token_id = ? AND idempotency_key = ? LIMIT 1",
+        (ai_token_id, idempotency_key),
+    ).fetchone()
+    return _feedback_payload(row, internal=True) if row is not None else None
+
+
+def get_user_by_id(conn, user_id):
+    row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def create_feedback_ai_token(conn, name, token_hash, token_prefix, owner_user_id,
+                             author_name, scopes, expires_at=None,
+                             created_by=None, now=None):
+    timestamp = now or now_iso()
+    scope_text = ",".join(scopes) if isinstance(scopes, (list, tuple)) else str(scopes or "")
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO feedback_ai_tokens (name, token_prefix, token_hash, owner_user_id,"
+            " author_name, scopes, enabled, created_at, expires_at, created_by)"
+            " VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+            (name, token_prefix, token_hash, owner_user_id, author_name, scope_text,
+             timestamp, expires_at, created_by),
+        )
+    return cursor.lastrowid
+
+
+def get_feedback_ai_token_by_hash(conn, token_hash):
+    row = conn.execute(
+        "SELECT * FROM feedback_ai_tokens WHERE token_hash = ?", (token_hash,)
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def get_feedback_ai_token(conn, token_id):
+    row = conn.execute("SELECT * FROM feedback_ai_tokens WHERE id = ?", (token_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_feedback_ai_tokens(conn):
+    rows = conn.execute(
+        "SELECT id, name, token_prefix, owner_user_id, author_name, scopes, enabled,"
+        " created_at, expires_at, last_used_at, revoked_at, created_by"
+        " FROM feedback_ai_tokens ORDER BY id DESC"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def touch_feedback_ai_token(conn, token_id, now=None):
+    with conn:
+        conn.execute(
+            "UPDATE feedback_ai_tokens SET last_used_at = ? WHERE id = ?",
+            (now or now_iso(), token_id),
+        )
+
+
+def revoke_feedback_ai_token(conn, token_id, now=None):
+    with conn:
+        cursor = conn.execute(
+            "UPDATE feedback_ai_tokens SET enabled = 0, revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+            (now or now_iso(), token_id),
+        )
+    return cursor.rowcount > 0
+
+
+def _ai_doc_submission_payload(row):
+    item = dict(row)
+    for key in ("source_meta", "build_meta", "metadata_snapshot"):
+        try:
+            value = json.loads(item.get(key) or "{}")
+        except (TypeError, ValueError):
+            value = {}
+        item[key] = value if isinstance(value, dict) else {}
+    try:
+        tags = json.loads(item.get("tags") or "[]")
+    except (TypeError, ValueError):
+        tags = []
+    item["tags"] = tags if isinstance(tags, list) else []
+    try:
+        response = json.loads(item.get("response_json") or "{}")
+    except (TypeError, ValueError):
+        response = {}
+    item["response"] = response if isinstance(response, dict) else {}
+    return item
+
+
+def create_ai_doc_submission(conn, token_id, actor_id, path, month_folder, title, mode,
+                             content_hash, body_hash, request_hash, idempotency_key=None,
+                             source_meta=None, summary=None, tags=None, source_ip=None,
+                             client_ip=None, forwarded_for=None, server_addr=None,
+                             build_by=None, linux_ver=None, build_meta=None,
+                             metadata_snapshot=None, response_json=None, now=None):
+    timestamp = now or now_iso()
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO ai_doc_submissions (token_id, actor_id, path, month_folder, title,"
+            " mode, content_hash, body_hash, request_hash, idempotency_key, source_meta,"
+            " summary, tags, source_ip, client_ip, forwarded_for, server_addr, build_by,"
+            " linux_ver, build_meta, metadata_snapshot, response_json, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (token_id, actor_id, path, month_folder, title, mode, content_hash, body_hash,
+             request_hash, idempotency_key,
+             json.dumps(source_meta or {}, ensure_ascii=False),
+             summary or "", json.dumps(list(tags or []), ensure_ascii=False),
+             source_ip, client_ip, forwarded_for, server_addr, build_by, linux_ver,
+             json.dumps(build_meta or {}, ensure_ascii=False),
+             json.dumps(metadata_snapshot or {}, ensure_ascii=False),
+             json.dumps(response_json or {}, ensure_ascii=False),
+             timestamp, timestamp),
+        )
+    return cursor.lastrowid
+
+
+def get_ai_doc_submission_by_idempotency(conn, token_id, idempotency_key):
+    if not idempotency_key:
+        return None
+    row = conn.execute(
+        "SELECT * FROM ai_doc_submissions WHERE token_id = ? AND idempotency_key = ? LIMIT 1",
+        (token_id, idempotency_key),
+    ).fetchone()
+    return _ai_doc_submission_payload(row) if row is not None else None
+
+
+def get_ai_doc_submission(conn, submission_id):
+    row = conn.execute(
+        "SELECT * FROM ai_doc_submissions WHERE id = ?", (submission_id,)
+    ).fetchone()
+    return _ai_doc_submission_payload(row) if row is not None else None
+
+
+def set_ai_doc_submission_response(conn, submission_id, response_json, now=None):
+    with conn:
+        conn.execute(
+            "UPDATE ai_doc_submissions SET response_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(response_json or {}, ensure_ascii=False), now or now_iso(), submission_id),
+        )
+
+
 def list_feedback(conn, limit=200, status=None):
     sql = ("SELECT id, author_id, author_name, title, body, page, status, note,"
-           " images, attachments, created_at, updated_at FROM feedback")
+           " images, attachments, source, source_meta, created_at, updated_at FROM feedback")
     params = []
     if status in FEEDBACK_STATUSES:
         sql += " WHERE status = ?"

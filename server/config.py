@@ -69,6 +69,120 @@ def _check_url(value, label):
     return text
 
 
+def _repo_page_name(repo_id):
+    """与 setup_docsify.repo_page_name 保持一致的仓库/文件夹入口页命名。"""
+    safe = re.sub("[^0-9A-Za-z._\\-\u3400-\u4dbf\u4e00-\u9fff]+", "-",
+                  str(repo_id or "")).strip("-") or "repo"
+    return "index_" + safe + ".html"
+
+
+def _normalize_entry_page(value, repo_id):
+    """校验入口页配置：兼容 html/index_X.html 与 index_X.html，统一存文件名。"""
+    expected = _repo_page_name(repo_id)
+    text = str(value or expected).strip()
+    if text.startswith("html/"):
+        text = text[len("html/"):]
+    if text != expected:
+        raise ConfigError("gtFeedback.aiDocs.entryPage 必须为 %s" % expected)
+    return expected
+
+
+def _parse_gt_feedback(raw):
+    """解析 gtFeedback 配置；缺省时使用设计文档约定的 GT_知识库 / AI文档 默认值。"""
+    if not isinstance(raw, dict):
+        raise ConfigError("gtFeedback 必须是 JSON 对象")
+    import ipaddress
+    docs_raw = raw.get("aiDocs")
+    if docs_raw is None:
+        docs_raw = {}
+    if not isinstance(docs_raw, dict):
+        raise ConfigError("gtFeedback.aiDocs 必须是 JSON 对象")
+    repository_id = str(docs_raw.get("repositoryId") or "GT_知识库").strip()[:120]
+    if not repository_id:
+        raise ConfigError("gtFeedback.aiDocs.repositoryId 不能为空")
+    mount = _clean_mount(docs_raw.get("mount") or "md/GT_知识库/AI文档")
+    if mount == "md" or not mount.startswith("md/"):
+        raise ConfigError("gtFeedback.aiDocs.mount 必须是 md/ 下的子目录")
+    entry_page = _normalize_entry_page(docs_raw.get("entryPage"), repository_id)
+    max_bytes = docs_raw.get("maxBytes", 2 * 1024 * 1024)
+    from . import documents as server_documents
+    if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
+            or not 1024 <= max_bytes <= server_documents.MD_MAX_BODY):
+        raise ConfigError("gtFeedback.aiDocs.maxBytes 必须是 1024 到 %d 之间的整数"
+                          % server_documents.MD_MAX_BODY)
+    offset = docs_raw.get("timezoneOffsetMinutes", 480)
+    if isinstance(offset, bool) or not isinstance(offset, int) or not -720 <= offset <= 840:
+        raise ConfigError("gtFeedback.aiDocs.timezoneOffsetMinutes 必须在 -720 到 840 之间")
+    proxies = []
+    proxies_raw = docs_raw.get("trustedProxies")
+    if proxies_raw is None:
+        proxies_raw = []
+    if not isinstance(proxies_raw, list):
+        raise ConfigError("gtFeedback.aiDocs.trustedProxies 必须是数组")
+    for item in proxies_raw:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        try:
+            ipaddress.ip_network(text, strict=False)
+        except ValueError:
+            raise ConfigError("gtFeedback.aiDocs.trustedProxies 含非法 IP/CIDR: %s" % text)
+        proxies.append(text)
+    limits = {}
+    for key, default in (("feedbackPer10Min", 10), ("mdPerHour", 3)):
+        val = docs_raw.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 100000:
+            raise ConfigError("gtFeedback.aiDocs.%s 必须是非负整数" % key)
+        limits[key] = val
+    public_base = str(raw.get("publicBaseUrl") or "").strip().rstrip("/")
+    if public_base:
+        if not re.match(r"^https?://[^\s/]+(?:/[^\s]*)?$", public_base, re.IGNORECASE):
+            raise ConfigError("gtFeedback.publicBaseUrl 必须为空或 http/https URL")
+    return {
+        "enabled": bool(raw.get("enabled", True)),
+        "public_base_url": public_base,
+        "ai_docs": {
+            "enabled": bool(docs_raw.get("enabled", True)),
+            "repository_id": repository_id,
+            "mount": mount,
+            "entry_page": entry_page,
+            "max_bytes": max_bytes,
+            "allow_subfolders": bool(docs_raw.get("allowSubfolders", False)),
+            "partition_by_month": bool(docs_raw.get("partitionByMonth", True)),
+            "metadata_banner": bool(docs_raw.get("metadataBanner", True)),
+            "timezone_offset_minutes": offset,
+            "trusted_proxies": proxies,
+            "record_forwarded_for": bool(docs_raw.get("recordForwardedFor", False)),
+            "feedback_per_10_min": limits["feedbackPer10Min"],
+            "md_per_hour": limits["mdPerHour"],
+        },
+    }
+
+
+def _gt_feedback_to_json(cfg):
+    cfg = cfg or {}
+    docs = cfg.get("ai_docs") or {}
+    return {
+        "enabled": bool(cfg.get("enabled", True)),
+        "publicBaseUrl": cfg.get("public_base_url", ""),
+        "aiDocs": {
+            "enabled": bool(docs.get("enabled", True)),
+            "repositoryId": docs.get("repository_id", "GT_知识库"),
+            "mount": docs.get("mount", "md/GT_知识库/AI文档"),
+            "entryPage": docs.get("entry_page", _repo_page_name(docs.get("repository_id", "GT_知识库"))),
+            "maxBytes": docs.get("max_bytes", 2 * 1024 * 1024),
+            "allowSubfolders": bool(docs.get("allow_subfolders", False)),
+            "partitionByMonth": bool(docs.get("partition_by_month", True)),
+            "metadataBanner": bool(docs.get("metadata_banner", True)),
+            "timezoneOffsetMinutes": docs.get("timezone_offset_minutes", 480),
+            "trustedProxies": list(docs.get("trusted_proxies") or []),
+            "recordForwardedFor": bool(docs.get("record_forwarded_for", False)),
+            "feedbackPer10Min": docs.get("feedback_per_10_min", 10),
+            "mdPerHour": docs.get("md_per_hour", 3),
+        },
+    }
+
+
 def _resolve_path(base, value, label, docs_dir):
     raw = str(value or "").strip()
     if not raw:
@@ -300,8 +414,10 @@ def load_config(path, docs_dir, allow_incomplete=False, create_mounts=False):
         auth_options = policy.options(auth_raw, policy.AUTH_DEFAULTS)
     except (ValueError, TypeError, AttributeError) as error:
         raise ConfigError(str(error))
+    gt_feedback = _parse_gt_feedback(raw.get("gtFeedback") or {})
     result = {
         "authorization": authorization, "cache": cache, "historyCompare": compare, "uploads": uploads,
+        "gt_feedback": gt_feedback,
         "pathAliases": raw.get('pathAliases') or {}, "entryAliases": raw.get('entryAliases') or {},
         "path": config_path.resolve(),
         "profile_name": raw.get("profileName", "md2web_config.json"),
@@ -384,6 +500,7 @@ def config_to_json(config):
             for repo in config["repositories"]
         ],
         "ai": dict(config["ai"]),
+        "gtFeedback": _gt_feedback_to_json(config.get("gt_feedback")),
     }
     if config.get("security", {}).get("secretKey"):
         data["security"] = {"secretKey": config["security"]["secretKey"]}
@@ -450,6 +567,8 @@ def save_config(path, payload, docs_dir, create_mounts=True, sync_profiles=True)
         if isinstance(old, dict):
             payload.setdefault('profileName', old.get('profileName', config_profiles.DEFAULT_NAME))
             payload.setdefault('credentials', old.get('credentials'))
+            if 'gtFeedback' not in payload and isinstance(old.get('gtFeedback'), dict):
+                payload['gtFeedback'] = old['gtFeedback']
             _inherit_repository_fields(payload, old)
     payload['profileName'] = config_profiles.validate_name(payload.get('profileName', config_profiles.DEFAULT_NAME))
     secret = str(((payload.get("security") or {}).get("secretKey")) or "").strip()
@@ -556,6 +675,7 @@ def default_config():
                        "message": "site backup"},
         "repositories": [],
         "ai": default_ai(),
+        "gtFeedback": _gt_feedback_to_json({}),
     }
 
 
@@ -597,6 +717,7 @@ def public_config(config):
         "idleMinutes": config["auth"]["idle_minutes"],
         "authConfigured": bool(config["auth"]["url"]),
         "ai": {"enabled": bool((ai.get('claude') or {}).get('enabled'))},
+        "gtFeedback": {"enabled": bool((config.get("gt_feedback") or {}).get("enabled", True))},
     }
 
 

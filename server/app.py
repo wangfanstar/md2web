@@ -29,6 +29,7 @@ from . import repositories
 from . import config_profiles
 from .content_lock import serialized
 from . import policy
+from . import gt_feedback_ai
 
 
 def server_documents_error():
@@ -1423,25 +1424,6 @@ def create_app(config, conn, auth_service, docs_dir, on_config_changed=None):
             "feedback": rows,
         })
 
-    def feedback_assets(payload, key, prefix, limit=12):
-        """校验反馈附带的资产路径：必须是 prefix/ 下的已存在文件（防止任意路径入库）。"""
-        values = payload.get(key) or []
-        if not isinstance(values, list):
-            return []
-        result = []
-        for raw in values[:limit]:
-            value = str(raw or "").strip().replace("\\", "/")
-            if not value.startswith(prefix + "/"):
-                continue
-            name = value[len(prefix) + 1:]
-            if not name or "/" in name or ".." in name or name.startswith("."):
-                continue
-            if not (docs_root / prefix / name).is_file():
-                continue
-            if value not in result:
-                result.append(value)
-        return result
-
     @app.post("/__feedback/image")
     def upload_feedback_image():
         """反馈截图：写入 docs/html/images/，命名 fb-<时间戳>-<序号>.<扩展名>。"""
@@ -1451,15 +1433,11 @@ def create_app(config, conn, auth_service, docs_dir, on_config_changed=None):
         csrf_error = require_csrf(session)
         if csrf_error:
             return csrf_error
-        payload = request.get_json(silent=True) or {}
-        try:
-            result = server_documents.save_feedback_image(
-                docs_root, payload.get("type"), payload.get("data"),
-                max_bytes=policy.upload_bytes(config),
-            )
-        except MdSaveError as error:
-            return json_error(error.status, "image_error", error.message)
-        return jsonify({"ok": True, **result})
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        result = gt_feedback_ai.save_feedback_upload(config, docs_root, payload, "image")
+        return jsonify(result)
 
     @app.post("/__feedback/attachment")
     def upload_feedback_attachment():
@@ -1470,15 +1448,11 @@ def create_app(config, conn, auth_service, docs_dir, on_config_changed=None):
         csrf_error = require_csrf(session)
         if csrf_error:
             return csrf_error
-        payload = request.get_json(silent=True) or {}
-        try:
-            result = server_documents.save_feedback_attachment(
-                docs_root, payload.get("name"), payload.get("data"),
-                max_bytes=policy.upload_bytes(config),
-            )
-        except MdSaveError as error:
-            return json_error(error.status, "attachment_error", error.message)
-        return jsonify({"ok": True, **result})
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        result = gt_feedback_ai.save_feedback_upload(config, docs_root, payload, "attachment")
+        return jsonify(result)
 
     @app.post("/__feedback")
     def create_feedback_endpoint():
@@ -1489,20 +1463,20 @@ def create_app(config, conn, auth_service, docs_dir, on_config_changed=None):
         csrf_error = require_csrf(session)
         if csrf_error:
             return csrf_error
-        payload = request.get_json(silent=True) or {}
-        title = str(payload.get("title") or "").strip()
-        body = str(payload.get("body") or "").strip()
-        page = str(payload.get("page") or "").strip()[:300]
-        if len(title) < 2 or not body:
-            return json_error(400, "invalid_request", "请填写标题（至少 2 个字）与问题描述")
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            payload = {}
+        title, body, page = gt_feedback_ai.parse_feedback_fields(payload)
         user = session["user"]
-        images = feedback_assets(payload, "images", "html/images")
-        attachments = feedback_assets(payload, "attachments", "html/uploads")
+        images = gt_feedback_ai.clean_feedback_assets(docs_root, payload.get("images"), "images")
+        attachments = gt_feedback_ai.clean_feedback_assets(docs_root, payload.get("attachments"), "attachments")
         feedback_id = database.create_feedback(
             conn, user.get("id"), user.get("displayName") or user.get("username") or "读者",
-            title[:200], body[:8000], page, images=images, attachments=attachments,
+            title, body, page, images=images, attachments=attachments,
         )
-        database.audit(conn, "feedback_create", "ok", actor_id=user.get("id"), resource=str(feedback_id))
+        with conn:
+            database.audit(conn, "feedback_create", "ok", actor_id=user.get("id"),
+                           resource=str(feedback_id))
         return jsonify({"ok": True, "id": feedback_id})
 
     @app.post("/__feedback/delete")
@@ -2131,6 +2105,168 @@ def create_app(config, conn, auth_service, docs_dir, on_config_changed=None):
                     app.logger.exception("Unable to schedule saved-document rebuild")
                     return False
         return True
+
+    # ---- gt_feedback/ai：QLAKE 工作台 AI 反馈与 AI 文档接口 ----
+
+    @app.errorhandler(gt_feedback_ai.GtFeedbackError)
+    def handle_gt_feedback_error(error):
+        response = json_error(error.status, error.code, error.message, **error.extra)
+        if error.status == 429 and error.extra.get("retryAfter"):
+            response.headers["Retry-After"] = str(error.extra.get("retryAfter"))
+        return response
+
+    def _gt_client_ip():
+        return gt_feedback_ai.request_context(config, request).get("sourceIp")
+
+    def _audit_gt_failure(action, error, token=None):
+        with conn:
+            database.audit(conn, action, "failed:%s" % error.code,
+                           actor_id=(token or {}).get("owner_user_id"),
+                           resource=request.path, client_ip=_gt_client_ip())
+
+    def _gt_feedback_auth(required_scope, action):
+        try:
+            return gt_feedback_ai.authenticate_bearer(
+                conn, request.headers.get("Authorization", ""), required_scope
+            )
+        except gt_feedback_ai.GtFeedbackError as error:
+            _audit_gt_failure(action, error)
+            raise
+
+    def _md_action_for_request():
+        mode = ""
+        try:
+            if request.is_json:
+                payload = request.get_json(silent=True)
+                if isinstance(payload, dict):
+                    mode = str(payload.get("mode") or "").strip().lower()
+            elif request.mimetype == "multipart/form-data":
+                mode = str(request.form.get("mode") or "").strip().lower()
+        except Exception:
+            mode = ""
+        return "ai_doc_update" if mode == "update" else "ai_doc_create"
+
+    @app.get("/gt_feedback/ai")
+    def gt_feedback_ai_info():
+        with auth_service._db_lock:
+            token = _gt_feedback_auth(None, "gt_feedback_info")
+            result = gt_feedback_ai.capabilities(config, request, token)
+        return jsonify(result)
+
+    @app.post("/gt_feedback/ai")
+    def gt_feedback_ai_submit():
+        with auth_service._db_lock:
+            token = _gt_feedback_auth(gt_feedback_ai.SCOPE_FEEDBACK, "feedback_create")
+            try:
+                result = gt_feedback_ai.submit_feedback(conn, config, docs_root, token, request)
+            except gt_feedback_ai.GtFeedbackError as error:
+                _audit_gt_failure("feedback_create", error, token)
+                raise
+        return jsonify(result)
+
+    @app.post("/gt_feedback/ai/image")
+    def gt_feedback_ai_image():
+        with auth_service._db_lock:
+            token = _gt_feedback_auth(gt_feedback_ai.SCOPE_FEEDBACK, "feedback_create")
+        try:
+            result = gt_feedback_ai.save_feedback_upload(
+                config, docs_root, request.get_json(silent=True), "image",
+                cap_bytes=gt_feedback_ai.AI_UPLOAD_MAX_BYTES,
+            )
+        except gt_feedback_ai.GtFeedbackError as error:
+            with auth_service._db_lock:
+                _audit_gt_failure("feedback_create", error, token)
+            raise
+        return jsonify(result)
+
+    @app.post("/gt_feedback/ai/attachment")
+    def gt_feedback_ai_attachment():
+        with auth_service._db_lock:
+            token = _gt_feedback_auth(gt_feedback_ai.SCOPE_FEEDBACK, "feedback_create")
+        try:
+            result = gt_feedback_ai.save_feedback_upload(
+                config, docs_root, request.get_json(silent=True), "attachment",
+                cap_bytes=gt_feedback_ai.AI_UPLOAD_MAX_BYTES,
+            )
+        except gt_feedback_ai.GtFeedbackError as error:
+            with auth_service._db_lock:
+                _audit_gt_failure("feedback_create", error, token)
+            raise
+        return jsonify(result)
+
+    @app.post("/gt_feedback/ai/md")
+    @serialized
+    def gt_feedback_ai_markdown():
+        with auth_service._db_lock:
+            token = _gt_feedback_auth(gt_feedback_ai.SCOPE_MD, "ai_doc_create")
+            try:
+                result = gt_feedback_ai.submit_markdown(conn, config, docs_root, token, request)
+            except gt_feedback_ai.GtFeedbackError as error:
+                _audit_gt_failure(_md_action_for_request(), error, token)
+                raise
+        if result.get("deduplicated"):
+            result["rebuildQueued"] = False
+        else:
+            result["rebuildQueued"] = bool(schedule_publish_rebuild())
+        return jsonify(result)
+
+    @app.get("/__admin/feedback-tokens")
+    def list_feedback_tokens():
+        _, rejected = require_admin()
+        if rejected:
+            return rejected
+        with auth_service._db_lock:
+            result = gt_feedback_ai.list_admin_tokens(conn)
+        return jsonify(result)
+
+    @app.post("/__admin/feedback-tokens")
+    def create_feedback_token():
+        session, rejected = require_admin()
+        if rejected:
+            return rejected
+        csrf_error = require_csrf(session)
+        if csrf_error:
+            return csrf_error
+        payload = request.get_json(silent=True) or {}
+        admin_id = session["user"]["id"]
+        with auth_service._db_lock:
+            try:
+                result = gt_feedback_ai.create_admin_token(conn, payload, admin_id)
+            except gt_feedback_ai.GtFeedbackError as error:
+                with conn:
+                    database.audit(conn, "feedback_token_create", "failed:%s" % error.code,
+                                   actor_id=admin_id, resource=None, client_ip=_gt_client_ip())
+                raise
+            with conn:
+                database.audit(conn, "feedback_token_create", "ok:%s" % result["name"],
+                               actor_id=admin_id, resource=str(result["id"]),
+                               client_ip=_gt_client_ip())
+        return jsonify(result)
+
+    @app.post("/__admin/feedback-tokens/revoke")
+    def revoke_feedback_token():
+        session, rejected = require_admin()
+        if rejected:
+            return rejected
+        csrf_error = require_csrf(session)
+        if csrf_error:
+            return csrf_error
+        payload = request.get_json(silent=True) or {}
+        admin_id = session["user"]["id"]
+        with auth_service._db_lock:
+            try:
+                result = gt_feedback_ai.revoke_admin_token(conn, payload)
+            except gt_feedback_ai.GtFeedbackError as error:
+                with conn:
+                    database.audit(conn, "feedback_token_revoke", "failed:%s" % error.code,
+                                   actor_id=admin_id, resource=None, client_ip=_gt_client_ip())
+                raise
+            name = result.pop("_name", "")
+            with conn:
+                database.audit(conn, "feedback_token_revoke", "ok" + ((":" + name) if name else ""),
+                               actor_id=admin_id, resource=str(result.get("id")),
+                               client_ip=_gt_client_ip())
+        return jsonify(result)
 
     @app.route("/__md/publish", methods=["POST"])
     @serialized

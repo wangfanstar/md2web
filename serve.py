@@ -36,7 +36,7 @@ ROOT = Path(__file__).parent
 AI_API_PREFIX = "/__ai/"
 AI_MAX_BODY = 4 * 1024 * 1024
 AI_HOP_HEADERS = {"host", "content-length", "connection", "transfer-encoding", "accept-encoding", "content-type"}
-WRITE_PREFIXES = ("/__md/", "/__svn/", "/__operations/")
+WRITE_PREFIXES = ("/__md/", "/__svn/", "/__operations/", "/gt_feedback/")
 DEFAULT_PIDFILE = ROOT / "data" / "serve.pid"
 
 
