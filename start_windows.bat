@@ -14,7 +14,26 @@ set "APP_ARGS=%*"
 echo %APP_ARGS% | findstr /C:"--bind" >nul
 if errorlevel 1 set "APP_ARGS=%APP_ARGS% --bind 0.0.0.0"
 
-set "PY=python"
+rem Prefer a Python 3.6+ interpreter that already has Flask + Waitress.
+rem Avoid an unrelated Python earlier in PATH falling back to read-only preview.
+set "PY="
+for /f "delims=" %%P in ('where python 2^>nul') do (
+  if not defined PY (
+    "%%P" -c "import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)" >nul 2>&1
+    if not errorlevel 1 (
+      "%%P" -c "import flask, waitress" >nul 2>&1
+      if not errorlevel 1 set "PY=%%P"
+    )
+  )
+)
+if not defined PY (
+  py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)" >nul 2>&1
+  if not errorlevel 1 (
+    py -3 -c "import flask, waitress" >nul 2>&1
+    if not errorlevel 1 set "PY=py -3"
+  )
+)
+if not defined PY set "PY=python"
 %PY% -c "import sys" >nul 2>&1
 if errorlevel 1 set "PY=py -3"
 %PY% -c "import sys" >nul 2>&1
@@ -36,7 +55,8 @@ if errorlevel 1 (
 %PY% -c "import flask, waitress" >nul 2>&1
 if errorlevel 1 (
   echo [INFO] Installing authenticated-editing dependencies ...
-  %PY% -m pip install -r server/requirements.txt
+  %PY% -m pip install --no-index --find-links server/wheels -r server/requirements.txt >nul 2>&1
+  if errorlevel 1 %PY% -m pip install -r server/requirements.txt
   if errorlevel 1 (
     echo [WARN] Dependency install failed. Starting in READ-ONLY preview mode.
     echo        Install later with: %PY% -m pip install -r server/requirements.txt

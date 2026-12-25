@@ -1040,11 +1040,79 @@ def run_authenticated_service(args, directory):
         conn.close()
 
 
+REEXEC_ENV = "MD2WEB_AUTH_REEXEC"
+
+
+def auth_dependencies_available():
+    """当前解释器是否具备认证编辑服务依赖（Flask + Waitress）。"""
+    try:
+        import flask  # noqa: F401
+        import waitress  # noqa: F401
+    except (ImportError, ModuleNotFoundError):
+        return False
+    return True
+
+
+def _auth_candidate_executables():
+    """按 PATH 顺序列出候选 Python 解释器（排除当前解释器）。"""
+    current = os.path.normcase(os.path.abspath(sys.executable))
+    names = ["python3.12", "python3.11", "python3.10", "python3.9", "python3.8",
+             "python3.7", "python3.6", "python3", "python"]
+    if os.name == "nt":
+        names = [name + ".exe" for name in names]
+    seen = {current}
+    for directory in (os.environ.get("PATH") or "").split(os.pathsep):
+        directory = directory.strip().strip('"')
+        if not directory:
+            continue
+        for name in names:
+            candidate = os.path.join(directory, name)
+            try:
+                key = os.path.normcase(os.path.abspath(candidate))
+            except OSError:
+                continue
+            if key in seen or not os.path.isfile(candidate):
+                continue
+            seen.add(key)
+            yield candidate
+
+
+def _candidate_has_auth_dependencies(candidate):
+    try:
+        result = subprocess.run(
+            [candidate, "-c", "import flask, waitress"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def reexec_with_auth_python(argv=None):
+    """当前 Python 缺少认证服务依赖时，改用 PATH 中已装好依赖的 Python 重启认证服务。
+
+    避免默认 `python`（如 3.13 无 Flask）静默降级为只读预览后，页面登录始终失败。
+    """
+    if os.environ.get(REEXEC_ENV) or auth_dependencies_available():
+        return False
+    for candidate in _auth_candidate_executables():
+        if not _candidate_has_auth_dependencies(candidate):
+            continue
+        print("提示: 当前 Python（%s）缺少认证编辑服务依赖，改用 %s 启动认证编辑服务..."
+              % (sys.executable, candidate), flush=True)
+        arguments = list(argv) if argv is not None else sys.argv[1:]
+        os.environ[REEXEC_ENV] = "1"
+        os.execv(candidate, [candidate, str(Path(__file__).resolve())] + arguments)
+    return False
+
+
 def main(argv=None):
     if sys.version_info < (3, 6):
         raise SystemExit("错误: 需要 Python 3.6 及以上（当前 "
                          + ".".join(str(v) for v in sys.version_info[:3]) + "）")
     args = parse_args(argv)
+    if not args.preview and argv is None:
+        reexec_with_auth_python(None)
     args.started_at = time.monotonic()
     print("[初始化开始] %s 正在准备配置、数据库及站点文件，完成前网页可能暂时无法访问，请稍候。" %
           time.strftime("%Y-%m-%d %H:%M:%S"), flush=True)
