@@ -119,6 +119,12 @@ def create_app(config, conn, auth_service, docs_dir, on_config_changed=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "same-origin"
+        if request.path == "/gt_feedback/ai" or request.path.startswith("/gt_feedback/ai/"):
+            response.headers["Access-Control-Allow-Origin"] = "*"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Idempotency-Key, X-Request-Id"
+            response.headers["Access-Control-Max-Age"] = "600"
+            response.headers["Cache-Control"] = "no-store"
         response.headers["Cache-Control"] = 'private, no-store' if request.path.startswith('/__') else response.headers.get("Cache-Control", "no-cache")
         if not request.path.startswith('/__') and response.status_code in (200, 304):
             from .cache import static_policy
@@ -2145,6 +2151,41 @@ def create_app(config, conn, auth_service, docs_dir, on_config_changed=None):
         except Exception:
             mode = ""
         return "ai_doc_update" if mode == "update" else "ai_doc_create"
+
+    @app.route("/gt_feedback/ai", methods=["OPTIONS"])
+    @app.route("/gt_feedback/ai/<path:subpath>", methods=["OPTIONS"])
+    def gt_feedback_ai_preflight(subpath=""):
+        return ("", 204)
+
+    @app.get("/gt_feedback/ai/health")
+    def gt_feedback_ai_health():
+        cfg = config.get("gt_feedback") or {}
+        docs = cfg.get("ai_docs") or {}
+        base = gt_feedback_ai._public_base_url(config, request)
+        return jsonify({
+            "ok": True,
+            "service": "md2web",
+            "feedbackEnabled": bool(cfg.get("enabled", True)),
+            "aiDocsEnabled": bool(cfg.get("enabled", True)) and bool(docs.get("enabled", True)),
+            "publicBaseUrl": base,
+            "endpoints": {
+                "health": "/gt_feedback/ai/health",
+                "info": "/gt_feedback/ai",
+                "feedback": "/gt_feedback/ai",
+                "image": "/gt_feedback/ai/image",
+                "attachment": "/gt_feedback/ai/attachment",
+                "article": "/gt_feedback/ai/md",
+                "feedbackPage": "/html/md2web_feedback.html",
+            },
+            "aiDocs": {
+                "repositoryId": docs.get("repository_id", "GT_知识库"),
+                "mount": docs.get("mount", "md/GT_知识库/AI文档"),
+                "entryPage": docs.get("entry_page", "index_GT_知识库.html"),
+                "partitionByMonth": bool(docs.get("partition_by_month", True)),
+                "feedbackPer10Min": int(docs.get("feedback_per_10_min", 10)),
+                "mdPerHour": int(docs.get("md_per_hour", 3)),
+            },
+        })
 
     @app.get("/gt_feedback/ai")
     def gt_feedback_ai_info():

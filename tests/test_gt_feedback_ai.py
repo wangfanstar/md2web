@@ -713,6 +713,24 @@ class GtFeedbackAiDocTests(GtFeedbackAiTestBase):
         self.assertEqual(info["md"]["monthFolderPattern"], "YYYY-MM")
         self.assertEqual(info["md"]["timezone"], "CST (+08:00)")
 
+    def test_health_endpoint_and_cors_preflight(self):
+        health_resp = self.client.get("/gt_feedback/ai/health")
+        self.assertEqual(health_resp.status_code, 200)
+        self.assertEqual(health_resp.headers.get("Access-Control-Allow-Origin"), "*")
+        data = health_resp.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["service"], "md2web")
+        self.assertTrue(data["feedbackEnabled"])
+        self.assertTrue(data["aiDocsEnabled"])
+        self.assertEqual(data["endpoints"]["feedback"], "/gt_feedback/ai")
+        self.assertEqual(data["endpoints"]["article"], "/gt_feedback/ai/md")
+        self.assertEqual(data["aiDocs"]["repositoryId"], "GT_知识库")
+
+        opt_resp = self.client.open("/gt_feedback/ai/md", method="OPTIONS")
+        self.assertIn(opt_resp.status_code, (200, 204))
+        self.assertEqual(opt_resp.headers.get("Access-Control-Allow-Origin"), "*")
+        self.assertIn("Authorization", opt_resp.headers.get("Access-Control-Allow-Headers", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

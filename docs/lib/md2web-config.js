@@ -412,8 +412,83 @@
       });
     }
     renderCodeSyncRows(settings);
+    renderGtFeedbackPanel();
     var json = query('[data-public-ai-json]');
     if (json) json.value = JSON.stringify({claude: settings}, null, 2);
+  }
+
+  function gtfbEffectiveBase(gtfb) {
+    var pub = (gtfb && gtfb.publicBaseUrl) ? String(gtfb.publicBaseUrl).trim().replace(/\/+$/, '') : '';
+    if (pub) return pub;
+    return (window.location && /^https?:/.test(window.location.protocol)) ? window.location.origin : 'http://127.0.0.1:8882';
+  }
+
+  function buildGtFeedbackBundle(tokenStr, authorName) {
+    var cur = serializeForm().gtFeedback || (state.config && state.config.gtFeedback) || {};
+    var base = gtfbEffectiveBase(cur);
+    return JSON.stringify({
+      type: 'md2web_ai_config',
+      baseUrl: base,
+      feedbackUrl: base + '/gt_feedback/ai',
+      articleUrl: base + '/gt_feedback/ai/md',
+      feedbackPageUrl: base + '/html/md2web_feedback.html',
+      healthUrl: base + '/gt_feedback/ai/health',
+      token: tokenStr || '',
+      author: authorName || ''
+    }, null, 2);
+  }
+
+  function renderGtFeedbackPanel() {
+    var form = query('[data-gtfb-form]');
+    if (!form || !state.editable) return;
+    var gtfb = (state.config && state.config.gtFeedback) || {};
+    var aiDocs = gtfb.aiDocs || {};
+    form.textContent = '';
+    [
+      ['enabled', '启用 AI 反馈总开关', 'checkbox', gtfb.enabled !== false],
+      ['publicBaseUrl', '对外访问基础网址（留空按访问地址）', 'text', gtfb.publicBaseUrl || ''],
+      ['aiDocs.enabled', '启用 AI 总结文章发表', 'checkbox', aiDocs.enabled !== false],
+      ['aiDocs.repositoryId', 'AI 文章目标知识库 ID', 'text', aiDocs.repositoryId || 'GT_知识库'],
+      ['aiDocs.mount', 'AI 文章归档目录（md/ 下）', 'text', aiDocs.mount || 'md/GT_知识库/AI文档'],
+      ['aiDocs.partitionByMonth', '按年月自动分子目录 (YYYY-MM)', 'checkbox', aiDocs.partitionByMonth !== false],
+      ['aiDocs.feedbackPer10Min', '反馈限速（次/10分钟，0=不限）', 'number', aiDocs.feedbackPer10Min != null ? aiDocs.feedbackPer10Min : 10],
+      ['aiDocs.mdPerHour', '文章发表限速（篇/小时，0=不限）', 'number', aiDocs.mdPerHour != null ? aiDocs.mdPerHour : 3]
+    ].forEach(function (spec) {
+      var label = document.createElement('label');
+      var input = document.createElement('input');
+      label.textContent = spec[1];
+      input.type = spec[2];
+      input.dataset.gtfbField = spec[0];
+      if (input.type === 'checkbox') input.checked = Boolean(spec[3]);
+      else input.value = spec[3] == null ? '' : String(spec[3]);
+      if (input.type === 'number') { input.min = 0; input.max = 100000; }
+      if (spec[0] === 'publicBaseUrl') input.placeholder = 'http://10.150.71.102:8882';
+      label.appendChild(input);
+      form.appendChild(label);
+    });
+    loadGtFeedbackTokens();
+  }
+
+  function loadGtFeedbackTokens() {
+    var host = query('[data-gtfb-tok-list]');
+    if (!host || !state.editable) return;
+    api('__admin/feedback-tokens').then(function (data) {
+      var list = (data && Array.isArray(data.tokens)) ? data.tokens : [];
+      if (!list.length) {
+        host.innerHTML = '<p class="hint">暂无 AI 令牌，点击上方「＋ 生成新令牌」签发后可一键复制到 QLake AI 助手。</p>';
+        return;
+      }
+      host.innerHTML = '<table><thead><tr><th>名称</th><th>前缀</th><th>作者名</th><th>权限</th><th>状态</th><th>操作</th></tr></thead><tbody>' +
+        list.map(function (t) {
+          var active = t.enabled && !t.revokedAt;
+          return '<tr><td>' + escapeHtml(t.name || '') + '</td><td><code>' + escapeHtml(t.prefix || '') + '…</code></td>' +
+            '<td>' + escapeHtml(t.authorName || '') + '</td><td><code>' + escapeHtml((t.scopes || []).join(', ')) + '</code></td>' +
+            '<td>' + (active ? '有效' : '已撤销') + '</td>' +
+            '<td>' + (active ? ('<button type="button" data-gtfb-tok-revoke="' + escapeHtml(String(t.id)) + '">撤销</button>') : '—') + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }).catch(function (err) {
+      if (!err || !err.stale) host.innerHTML = '<p class="hint">读取令牌列表失败：' + escapeHtml(err && err.message || '') + '</p>';
+    });
   }
 
   function codeSyncRepo(row) {
@@ -551,6 +626,68 @@
       captureDraft();
       setStatus('公共 AI JSON 已应用，请点击「保存全部修改」写盘。');
     }catch(error){setStatus('公共 AI JSON 无效：'+error.message,true);}
+  });
+
+  document.addEventListener('click', function (event) {
+    if (!event.target.matches || !state.editable) return;
+    if (event.target.matches('[data-gtfb-copy-bundle]')) {
+      var text = buildGtFeedbackBundle('', '');
+      var hint = query('[data-gtfb-bundle-hint]');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          if (hint) hint.textContent = '已复制连接参数 JSON（不含旧令牌明文；签发新令牌时可连同令牌一起复制）';
+        }).catch(function () { if (hint) hint.textContent = text; });
+      } else if (hint) { hint.textContent = text; }
+      return;
+    }
+    if (event.target.matches('[data-gtfb-tok-refresh]')) {
+      loadGtFeedbackTokens();
+      return;
+    }
+    if (event.target.matches('[data-gtfb-tok-create]')) {
+      var nameEl = query('[data-gtfb-tok="name"]');
+      var authEl = query('[data-gtfb-tok="authorName"]');
+      var daysEl = query('[data-gtfb-tok="expiresDays"]');
+      var sfEl = query('[data-gtfb-tok="scopeFeedback"]');
+      var smEl = query('[data-gtfb-tok="scopeMd"]');
+      var scopes = [];
+      if (!sfEl || sfEl.checked) scopes.push('feedback:write');
+      if (!smEl || smEl.checked) scopes.push('md:write');
+      var ownerId = (window.SiteAuth && window.SiteAuth.snapshot && window.SiteAuth.snapshot().user && window.SiteAuth.snapshot().user.id) || 1;
+      var payload = {
+        name: (nameEl && nameEl.value.trim()) || 'qlake-ai-workbench',
+        ownerUserId: ownerId,
+        authorName: (authEl && authEl.value.trim()) || 'AI 助手（QLAKE）',
+        scopes: scopes
+      };
+      var days = Number(daysEl && daysEl.value);
+      if (days > 0) payload.expiresDays = days;
+      var out = query('[data-gtfb-tok-created]');
+      api('__admin/feedback-tokens', { method: 'POST', body: JSON.stringify(payload) }, true).then(function (res) {
+        var bundle = buildGtFeedbackBundle(res.token || '', payload.authorName);
+        if (out) {
+          out.hidden = false;
+          out.textContent = '✅ 新令牌已生成（仅展示一次，请立即复制到 QLake AI 助手 → ⚙ 当前配置 → 粘贴 md2web 配置）：\n' + bundle;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(bundle).catch(function () {});
+        }
+        loadGtFeedbackTokens();
+      }).catch(function (err) {
+        setStatus('生成 AI 令牌失败：' + (err && err.message || ''), true);
+      });
+      return;
+    }
+    if (event.target.matches('[data-gtfb-tok-revoke]')) {
+      var tid = Number(event.target.getAttribute('data-gtfb-tok-revoke'));
+      if (!tid || !window.confirm('确认撤销该 AI 令牌？撤销后外部 AI 助手将无法继续提交。')) return;
+      api('__admin/feedback-tokens/revoke', { method: 'POST', body: JSON.stringify({ id: tid }) }, true).then(function () {
+        setStatus('已撤销 AI 令牌 #' + tid);
+        loadGtFeedbackTokens();
+      }).catch(function (err) {
+        setStatus('撤销 AI 令牌失败：' + (err && err.message || ''), true);
+      });
+    }
   });
 
   function rememberCredential(id, username, password) {
@@ -1491,6 +1628,22 @@
     if (authUrl) payload.auth = Object.assign({}, payload.auth || {}, { url: authUrl.value.trim() });
     payload.ai = { claude: (payload.ai || {}).claude || {} };
     all('[data-ai-form]').forEach(function(input){var key=input.getAttribute('data-ai-form');payload.ai.claude[key]=key==='models'?input.value.split(/[,，\n]/).map(function(v){return v.trim();}).filter(Boolean):input.type==='checkbox'?input.checked:input.type==='number'?Number(input.value):input.value.trim();});
+    var gtfbFields = all('[data-gtfb-field]');
+    if (gtfbFields.length && state.editable) {
+      var prevGt = payload.gtFeedback || {};
+      var nextGt = Object.assign({}, prevGt, { aiDocs: Object.assign({}, prevGt.aiDocs || {}) });
+      gtfbFields.forEach(function (input) {
+        var fk = input.getAttribute('data-gtfb-field');
+        var val = input.type === 'checkbox' ? input.checked : (input.type === 'number' ? Number(input.value) : input.value.trim());
+        if (fk.indexOf('aiDocs.') === 0) nextGt.aiDocs[fk.slice(7)] = val;
+        else nextGt[fk] = val;
+      });
+      if (nextGt.aiDocs.repositoryId) {
+        var safeRepo = String(nextGt.aiDocs.repositoryId).replace(/[^0-9A-Za-z._\-\u3400-\u4dbf\u4e00-\u9fff]+/g, '-').replace(/^-+|-+$/g, '') || 'repo';
+        nextGt.aiDocs.entryPage = 'index_' + safeRepo + '.html';
+      }
+      payload.gtFeedback = nextGt;
+    }
     if (query('[data-code-sync-rows]') && state.editable) {
       payload.ai.claude.repositories = all('[data-code-sync-row]').map(codeSyncRepo);
       if (payload.ai.claude.defaultRepository && !payload.ai.claude.repositories.some(function (repo) {
